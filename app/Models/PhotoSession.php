@@ -16,10 +16,12 @@ class PhotoSession extends Model
         'session_token',
         'final_image_path',
         'raw_photos',
+        'raw_videos',
     ];
 
     protected $casts = [
         'raw_photos' => 'array',
+        'raw_videos' => 'array',
     ];
 
     public function template(): BelongsTo
@@ -44,5 +46,31 @@ class PhotoSession extends Model
                 $paths
             ));
         });
+    }
+
+    /** URL relatif ke tiap klip video satuan (sejajar indeks dengan raw_urls, null bila tidak ada). */
+    protected function rawVideoUrls(): Attribute
+    {
+        return Attribute::get(function () {
+            $paths = is_array($this->raw_videos) ? $this->raw_videos : [];
+
+            return array_values(array_map(
+                fn ($p) => (is_string($p) && $p !== '')
+                    ? route('media', ['path' => $p], false)
+                    : null,
+                $paths
+            ));
+        });
+    }
+
+    public function hasVideos(): bool
+    {
+        foreach ($this->raw_video_urls as $url) {
+            if ($url !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

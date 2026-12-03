@@ -142,13 +142,15 @@ class CameraHubAndTestPhotoTest extends TestCase
         $resCam->assertStatus(200);
         $resCam->assertSee('MODE TEST FOTO');
 
-        // Buat file gambar palsu
+        // Buat file gambar + klip video palsu (slot kedua tanpa video untuk menguji sparse index)
         $file1 = UploadedFile::fake()->image('p1.jpg', 600, 400);
         $file2 = UploadedFile::fake()->image('p2.jpg', 600, 400);
+        $vid1 = UploadedFile::fake()->createWithContent('clip1.webm', "\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01\x42\xF7\x81\x01\x42\xF2\x81" . str_repeat("\x00", 32));
 
         // Kirim proses test photo
         $resProcess = $this->post('/test-photo/session/' . $template->id . '/process', [
             'photos' => [$file1, $file2],
+            'videos' => [0 => $vid1],
         ]);
 
         $resProcess->assertStatus(200);
@@ -165,5 +167,11 @@ class CameraHubAndTestPhotoTest extends TestCase
         $resResult->assertStatus(200);
         $resResult->assertSee('Hasil Test Foto');
         $resResult->assertSee('TIDAK disimpan ke database');
+        $resResult->assertSee('PUTAR SEMUA VIDEO');
+        $resResult->assertSee('PREVIEW SEMUA FOTO');
+
+        // Cek unduh video dan foto di mode test
+        $this->get('/test-photo/download/' . $token . '/video-1')->assertStatus(200);
+        $this->get('/test-photo/download/' . $token . '/video-2')->assertStatus(404);
     }
 }

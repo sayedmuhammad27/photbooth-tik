@@ -12,7 +12,19 @@
 
     <div class="result__grid">
         <div class="px-box px-box--raised result__strip is-printing">
-            <img src="{{ $finalUrl }}" alt="Strip foto hasil test" width="1200" height="1800">
+            @if(!empty($hasVideos) && !empty($templateData))
+                <div class="result__strip-bar">
+                    <div class="seg" role="group" aria-label="Mode tampilan strip">
+                        <button type="button" class="chip" data-result-strip-mode="photo" aria-pressed="true">Foto Strip</button>
+                        <button type="button" class="chip" data-result-strip-mode="video" aria-pressed="false">Strip Video</button>
+                    </div>
+                    <button type="button" class="btn btn--ghost btn--xs" id="result-strip-playpause" hidden>Jeda</button>
+                </div>
+            @endif
+            <img id="result-strip-img" src="{{ $finalUrl }}" alt="Strip foto hasil test" width="1200" height="1800">
+            @if(!empty($hasVideos) && !empty($templateData))
+                <div id="result-strip-live" hidden></div>
+            @endif
         </div>
 
         <div class="result__side">
@@ -29,6 +41,16 @@
                 <a class="btn btn--primary btn--block" href="{{ route('test.photo.download', $token) }}" download data-no-transition>
                     @include('partials.icon', ['name' => 'download']) UNDUH STRIP FOTO
                 </a>
+                @if(count($galleryItems) > 0)
+                    <button type="button" class="btn btn--ghost btn--block" data-open-result-gallery="grid">
+                        @include('partials.icon', ['name' => 'grid']) PREVIEW SEMUA FOTO ({{ count($galleryItems) }})
+                    </button>
+                @endif
+                @if(!empty($hasVideos))
+                    <button type="button" class="btn btn--ghost btn--block" data-open-result-gallery="reel">
+                        @include('partials.icon', ['name' => 'film']) PUTAR SEMUA VIDEO
+                    </button>
+                @endif
                 <a class="btn btn--ghost btn--block" href="{{ route('test.photo.setup') }}">
                     @include('partials.icon', ['name' => 'refresh']) AMBIL LAGI
                 </a>
@@ -39,17 +61,11 @@
         </div>
     </div>
 
-    @if(count($rawUrls) > 0)
-        <section class="raw reveal" aria-labelledby="raw-title">
-            <h2 id="raw-title">FOTO INDIVIDUAL</h2>
-            <div class="raw__grid">
-                @foreach($rawUrls as $i => $url)
-                    <div class="px-box raw__item">
-                        <img src="{{ $url }}" alt="Foto ke-{{ $i + 1 }}" loading="lazy">
-                    </div>
-                @endforeach
-            </div>
-        </section>
-    @endif
+    @include('partials.result_gallery', ['items' => $galleryItems, 'hasVideos' => $hasVideos, 'templateData' => $templateData])
 </div>
 @endsection
+
+@push('scripts')
+<script src="{{ asset('assets/js/strip.js') }}?v={{ @filemtime(public_path('assets/js/strip.js')) }}" defer></script>
+<script src="{{ asset('assets/js/result-gallery.js') }}?v={{ @filemtime(public_path('assets/js/result-gallery.js')) }}" defer></script>
+@endpush

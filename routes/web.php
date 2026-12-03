@@ -24,7 +24,7 @@ Route::post('/session/{template}/process', [SessionController::class, 'process']
     ->name('photobooth.process');
 Route::get('/result/{token}', [SessionController::class, 'result'])->name('photobooth.result');
 Route::get('/result/{token}/download/{kind}', [SessionController::class, 'download'])
-    ->where('kind', 'strip|[0-9]+')
+    ->where('kind', 'strip|[0-9]+|video-[0-9]+')
     ->name('photobooth.download');
 
 // ==========================================
@@ -37,7 +37,9 @@ Route::prefix('test-photo')->name('test.photo.')->group(function () {
         ->middleware('throttle:booth-process')
         ->name('process');
     Route::get('/result/{token}', [TestPhotoController::class, 'result'])->name('result');
-    Route::get('/download/{token}', [TestPhotoController::class, 'download'])->name('download');
+    Route::get('/download/{token}/{kind?}', [TestPhotoController::class, 'download'])
+        ->where('kind', 'strip|[0-9]+|video-[0-9]+')
+        ->name('download');
 });
 
 // ==========================================

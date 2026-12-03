@@ -3,13 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Models\Template;
+use App\Services\PhotoboothMediaService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
-use Intervention\Image\Drivers\Gd\Driver;
-use Intervention\Image\ImageManager;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Throwable;
 
@@ -31,7 +31,7 @@ class TestPhotoController extends Controller
             ->values();
 
         return view('photobooth.setup', [
-            'templates' => $templates,
+            'templates'  => $templates,
             'isTestMode' => true,
         ]);
     }
@@ -86,76 +86,43 @@ class TestPhotoController extends Controller
 
     /**
      * Proses foto uji coba (test foto).
-     * Foto digabung ke template, disimpan di disk, TETAPI TIDAK disimpan ke database photo_sessions.
+     * Foto & video disimpan sementara di disk, TETAPI TIDAK disimpan ke database photo_sessions.
      */
-    public function process(Request $request, Template $template): JsonResponse
+    public function process(Request $request, Template $template, PhotoboothMediaService $mediaService): JsonResponse
     {
         abort_unless($template->is_active, 404);
 
         $slotCount = (int) $template->slot_count;
+        $mediaService->validateMedia($request, $slotCount);
 
-        $request->validate([
-            'photos'   => ['required', 'array', 'size:' . $slotCount],
-            'photos.*' => ['required', 'file', 'image', 'mimes:jpg,jpeg,png', 'max:12288'],
-        ]);
-
-        $files = array_values($request->file('photos'));
         $token = 'test_' . Str::random(20);
         $disk = Storage::disk('public');
         $written = [];
 
         try {
-            $width = Template::CANVAS_WIDTH;
-            $height = Template::CANVAS_HEIGHT;
-
-            $manager = new ImageManager(new Driver());
-            $canvas = $manager->create($width, $height)->fill($template->bg_color ?: '#131947');
-
-            foreach ($template->normalizedSlots() as $slot) {
-                $file = $files[$slot['photo']] ?? null;
-                if ($file === null) {
-                    continue;
-                }
-                $photo = $manager->read($file->getRealPath())->cover($slot['width'], $slot['height']);
-                $canvas->place($photo, 'top-left', $slot['x'], $slot['y']);
-            }
-
-            if ($template->frame_asset && $disk->exists($template->frame_asset)) {
-                $frame = $manager->read($disk->path($template->frame_asset));
-                if ($frame->width() !== $width || $frame->height() !== $height) {
-                    $frame = $frame->resize($width, $height);
-                }
-                $canvas->place($frame, 'top-left', 0, 0);
-            }
-
-            $finalPath = "results/{$token}_final.jpg";
-            $disk->put($finalPath, (string) $canvas->toJpeg(92));
-            $written[] = $finalPath;
-
-            // Simpan foto satuan test
-            $rawPaths = [];
-            foreach ($files as $i => $file) {
-                $ext = $file->guessExtension() === 'png' ? 'png' : 'jpg';
-                $stored = $disk->putFileAs('results', $file, "{$token}_raw_" . ($i + 1) . ".{$ext}");
-                if ($stored !== false) {
-                    $written[] = $stored;
-                    $rawPaths[] = $stored;
-                }
-            }
+            $stored = $mediaService->composeAndStore($request, $template, $token);
+            $finalPath = $stored['final_path'];
+            $rawPaths = $stored['raw_photos'];
+            $rawVideos = $stored['raw_videos'];
+            $written = $stored['written'];
 
             // Simpan metadata test di session (TIDAK KE DATABASE!)
             session([
                 'test_photo_' . $token => [
-                    'final_path' => $finalPath,
-                    'raw_paths'  => $rawPaths,
-                    'template'   => $template->name,
-                    'created_at' => now()->format('H:i:s'),
+                    'final_path'     => $finalPath,
+                    'raw_paths'      => $rawPaths,
+                    'raw_videos'     => $rawVideos,
+                    'template'       => $template->name,
+                    'template_booth' => $template->toBoothArray(),
+                    'created_at'     => now()->format('H:i:s'),
                 ],
             ]);
 
             return response()->json([
                 'redirect' => route('test.photo.result', $token),
             ]);
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (Throwable $e) {
             foreach ($written as $path) {
                 $disk->delete($path);
@@ -181,33 +148,78 @@ class TestPhotoController extends Controller
         $finalUrl = route('media', ['path' => $finalPath], false);
         $metadata = session('test_photo_' . $token, []);
 
+        $rawPaths = is_array($metadata['raw_paths'] ?? null) ? array_values($metadata['raw_paths']) : [];
+        $rawVideoPaths = is_array($metadata['raw_videos'] ?? null) ? array_values($metadata['raw_videos']) : [];
+
         $rawUrls = [];
-        if (! empty($metadata['raw_paths'])) {
-            foreach ($metadata['raw_paths'] as $rp) {
-                if ($disk->exists($rp)) {
-                    $rawUrls[] = route('media', ['path' => $rp], false);
-                }
+        $galleryItems = [];
+        $hasVideos = false;
+
+        foreach ($rawPaths as $i => $rp) {
+            if (! $disk->exists($rp)) {
+                continue;
             }
+            $photoUrl = route('media', ['path' => $rp], false);
+            $rawUrls[] = $photoUrl;
+
+            $vp = $rawVideoPaths[$i] ?? null;
+            $videoUrl = (is_string($vp) && $vp !== '' && $disk->exists($vp))
+                ? route('media', ['path' => $vp], false)
+                : null;
+            if ($videoUrl !== null) {
+                $hasVideos = true;
+            }
+
+            $galleryItems[] = [
+                'index'              => count($galleryItems),
+                'number'             => count($galleryItems) + 1,
+                'photo_url'          => $photoUrl,
+                'video_url'          => $videoUrl,
+                'download_photo_url' => route('test.photo.download', [$token, $i + 1]),
+                'download_video_url' => $videoUrl ? route('test.photo.download', [$token, 'video-' . ($i + 1)]) : null,
+            ];
         }
 
         return view('photobooth.test_result', [
-            'token'     => $token,
-            'finalUrl'  => $finalUrl,
-            'rawUrls'   => $rawUrls,
-            'metadata'  => $metadata,
+            'token'        => $token,
+            'finalUrl'     => $finalUrl,
+            'rawUrls'      => $rawUrls,
+            'galleryItems' => $galleryItems,
+            'hasVideos'    => $hasVideos,
+            'templateData' => $metadata['template_booth'] ?? null,
+            'metadata'     => $metadata,
         ]);
     }
 
     /**
-     * Unduh hasil test foto.
+     * Unduh hasil test foto (strip, foto satuan N, atau video-N).
      */
-    public function download(string $token): BinaryFileResponse
+    public function download(string $token, string $kind = 'strip'): BinaryFileResponse
     {
-        $finalPath = "results/{$token}_final.jpg";
         $disk = Storage::disk('public');
+        $metadata = session('test_photo_' . $token, []);
 
-        abort_unless($disk->exists($finalPath), 404);
+        if ($kind === 'strip') {
+            $path = "results/{$token}_final.jpg";
+            $name = "snaptik-test-{$token}.jpg";
+        } elseif (preg_match('/^video-(\d+)$/', $kind, $matches)) {
+            $idx = ((int) $matches[1]) - 1;
+            $rawVideos = is_array($metadata['raw_videos'] ?? null) ? array_values($metadata['raw_videos']) : [];
+            $path = $rawVideos[$idx] ?? null;
+            abort_if(! is_string($path) || $path === '', 404);
+            $ext = pathinfo($path, PATHINFO_EXTENSION) ?: 'webm';
+            $name = "snaptik-test-{$token}-video" . ($idx + 1) . ".{$ext}";
+        } else {
+            $idx = ((int) $kind) - 1;
+            $rawPaths = is_array($metadata['raw_paths'] ?? null) ? array_values($metadata['raw_paths']) : [];
+            $path = $rawPaths[$idx] ?? null;
+            abort_if(! is_string($path) || $path === '', 404);
+            $ext = pathinfo($path, PATHINFO_EXTENSION) ?: 'jpg';
+            $name = "snaptik-test-{$token}-foto{$kind}.{$ext}";
+        }
 
-        return response()->download($disk->path($finalPath), "photobooth-test-{$token}.jpg");
+        abort_unless($disk->exists($path), 404);
+
+        return response()->download($disk->path($path), $name);
     }
 }

@@ -141,7 +141,11 @@ if (-not $dccProc) {
     Write-Host "[3/4] digiCamControl (CameraControl.exe) sudah aktif." -ForegroundColor Green
 }
 
-# 4. Jalankan Laravel Artisan (php artisan serve) di 0.0.0.0:8000
+# 4. Pastikan migrasi database terbaru sudah diterapkan & nyalakan Laravel (php artisan serve) di 0.0.0.0:8000
+$phpExe = if ($xamppDir -and (Test-Path (Join-Path $xamppDir "php\php.exe"))) { Join-Path $xamppDir "php\php.exe" } else { "php" }
+try {
+    & $phpExe artisan migrate --force | Out-Null
+} catch {}
 $laravelPort = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
 $needRestart = $false
 if ($laravelPort) {

@@ -1,8 +1,6 @@
 /* SNAPTIK : booth.js
-   Mesin kamera. Alur dan interaksi diadaptasi dari engine/booth.js LumaBooth
-   (countdown, flash, retake per slot, preview strip) lalu dihubungkan ke Laravel:
-   foto dikirim sebagai file (FormData) ke SessionController@process dan
-   hasilnya dikomposisi di server memakai template yang sama. */
+   Mesin kamera: hitung mundur, flash, perekaman klip video per take, retake per slot,
+   preview semua foto/video sebelum simpan, preview strip, dan unggah ke Laravel. */
 (function () {
   'use strict';
   var PB = window.PB;
@@ -14,24 +12,70 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var vf = $('vf'), video = $('cam-video'), guide = $('vf-guide'), gridEl = $('vf-grid'), flashEl = $('vf-flash');
+  var vfRec = $('vf-rec');
   var countWrap = $('vf-count'), countNum = countWrap.firstElementChild;
   var msg = $('vf-msg'), msgTitle = $('vf-msg-title'), msgText = $('vf-msg-text'), msgRetry = $('vf-msg-retry');
   var btnMain = $('btn-main'), btnReset = $('btn-reset'), btnMirror = $('btn-mirror'), btnGrid = $('btn-grid');
+  var btnPreviewAll = $('btn-preview-all'), btnPreviewAllLabel = $('btn-preview-all-label'), btnSidePreview = $('btn-side-preview');
   var selCam = $('cam-select'), camGroup = $('cam-group'), hint = $('hint'), status = $('status');
   var progress = $('progress'), progressLabel = $('progress-label'), thumbs = $('thumbs'), upIn = $('upload-input');
   var loader = $('loader'), loaderText = $('loader-text');
   var liveImg = $('cam-live'), srcGroup = $('source-group'), srcSelect = $('source-select'), waitEl = $('vf-wait'), msgSwitch = $('vf-msg-switch');
   var vfPrompt = $('vf-prompt'),
+      vfPromptMedia = $('vf-prompt-media'),
+      vfPromptVideo = $('vf-prompt-video'),
       vfPromptThumb = $('vf-prompt-thumb'),
+      btnVfMediaToggle = $('btn-vf-media-toggle'),
       vfPromptTitle = $('vf-prompt-title'),
       vfPromptSub = $('vf-prompt-sub'),
+      btnVfPreviewAll = $('btn-vf-preview-all'),
       btnVfRetake = $('btn-vf-retake'),
       btnVfNext = $('btn-vf-next'),
       btnVfRetakeSession = $('btn-vf-retake-session'),
       btnVfFinish = $('btn-vf-finish'),
       btnRetake = $('btn-retake');
-  var dcc = cfg.digicam || null;                  // null bila DIGICAM_ENABLED=false
-  var hub = cfg.camera_hub || null;               // Kamera perangkat admin (relay)
+
+  // Review Modal elements
+  var reviewModal = $('review-modal'),
+      reviewModalSub = $('review-modal-sub'),
+      reviewModalClose = $('review-modal-close'),
+      reviewGridTools = $('review-grid-tools'),
+      btnGridPlayPause = $('btn-grid-playpause'),
+      reviewGridEl = $('review-grid'),
+      reviewPanelGrid = $('review-panel-grid'),
+      reviewPanelFocus = $('review-panel-focus'),
+      reviewPanelReel = $('review-panel-reel'),
+      reviewPanelStrip = $('review-panel-strip'),
+      reviewFocusStage = $('review-focus-stage'),
+      reviewFocusVideo = $('review-focus-video'),
+      reviewFocusImg = $('review-focus-img'),
+      reviewFocusBadge = $('review-focus-badge'),
+      reviewFocusNote = $('review-focus-note'),
+      btnFocusVideo = $('btn-focus-video'),
+      btnFocusPhoto = $('btn-focus-photo'),
+      btnFocusPrev = $('btn-focus-prev'),
+      btnFocusNext = $('btn-focus-next'),
+      reviewFocusDots = $('review-focus-dots'),
+      btnFocusRetake = $('btn-focus-retake'),
+      reviewReelStage = $('review-reel-stage'),
+      reviewReelVideo = $('review-reel-video'),
+      reviewReelImg = $('review-reel-img'),
+      reviewReelBadge = $('review-reel-badge'),
+      reviewReelKind = $('review-reel-kind'),
+      reviewReelTimeline = $('review-reel-timeline'),
+      btnReelToggle = $('btn-reel-toggle'),
+      btnReelRestart = $('btn-reel-restart'),
+      reviewStripHost = $('review-strip-host'),
+      btnStripModeVideo = $('btn-strip-mode-video'),
+      btnStripPlayPause = $('btn-strip-playpause'),
+      reviewModalStatus = $('review-modal-status'),
+      reviewBtnClose = $('review-btn-close'),
+      reviewBtnContinue = $('review-btn-continue'),
+      reviewBtnResetAll = $('review-btn-reset-all'),
+      reviewBtnSave = $('review-btn-save');
+
+  var dcc = cfg.digicam || null;
+  var hub = cfg.camera_hub || null;
   var hubPc = null;
   var hubDc = null;
   var hubViewerId = 'v_' + Math.random().toString(36).substring(2, 10);
@@ -39,9 +83,9 @@
   var hubAbortController = null;
   var strip = PB.strip.build($('strip-preview'), tpl);
   var canvas = document.createElement('canvas');
+  var recCanvas = document.createElement('canvas');
 
   var stream = null, deviceId = null, mirrored = true, countdown = cfg.countdown || 3;
-  // Sumber kamera: 'webcam' (getUserMedia), 'hub' (kamera admin), atau 'digicam' (Canon via digiCamControl).
   var source = 'webcam';
   var live = { ok: false, on: false, paused: false, busy: false, fails: 0, timer: null, w: 0, h: 0 };
   var savedSrc = null;
@@ -51,17 +95,36 @@
   } else if (dcc) {
     source = dcc.default_source === 'webcam' ? 'webcam' : 'digicam';
   }
-  var shots = new Array(TOTAL).fill(null);        // { blob, url }
-  var advanceMode = cfg.advance_mode || 'auto';   // 'auto' (default) | 'manual'
+  // Setiap slot menyimpan: { blob, url, videoBlob, videoUrl, videoMime, durationMs }
+  var shots = new Array(TOTAL).fill(null);
+  var advanceMode = cfg.advance_mode || 'auto';
   try {
     var savedAdv = localStorage.getItem('pb_advance_mode');
     if (savedAdv === 'manual' || savedAdv === 'auto') advanceMode = savedAdv;
   } catch (e) {}
   var mode = 'init';                              // init | ready | running | uploading | error
-  var ctl = null;                                 // AbortController untuk sesi berjalan
+  var ctl = null;
   var currentTarget = null, armedReset = false, armTimer = null;
   var lastCapturedIdx = null;
+  var vfPromptPreferVideo = true;
   var armedVfReset = false, armVfTimer = null;
+
+  // State untuk perekaman video klip per take
+  var activeRec = null;
+
+  // State untuk modal preview semua foto & video
+  var reviewTab = 'grid';                         // 'grid' | 'focus' | 'reel' | 'strip'
+  var reviewGridMedia = 'video';                  // 'video' | 'photo'
+  var reviewGridPaused = false;
+  var reviewFocusIdx = 0;
+  var reviewFocusMedia = 'video';
+  var reviewReelIdx = 0;
+  var reviewReelPlaying = false;
+  var reviewReelTimer = null;
+  var reviewStripMode = 'photo';                  // 'photo' | 'video'
+  var reviewStripPaused = false;
+  var reviewStripInst = null;
+  var armedReviewReset = false, armReviewTimer = null;
 
   /* ---------- Util ---------- */
   function slotAspect(i) {
@@ -71,12 +134,29 @@
   function filled() { return shots.filter(Boolean).length; }
   function allFilled() { return filled() === TOTAL; }
   function emptyIdx() { var r = []; shots.forEach(function (s, i) { if (!s) r.push(i); }); return r; }
+  function takenIndices() { var r = []; shots.forEach(function (s, i) { if (s) r.push(i); }); return r; }
+  function hasAnyVideo() { return shots.some(function (s) { return !!(s && s.videoUrl); }); }
   function say(t) { if (status) status.textContent = t; }
   function sleep(ms, signal) {
     return new Promise(function (res, rej) {
       var t = setTimeout(res, ms);
       if (signal) signal.addEventListener('abort', function () { clearTimeout(t); rej(new DOMException('Dibatalkan', 'AbortError')); }, { once: true });
     });
+  }
+  function revokeShotMedia(s) {
+    if (!s) return;
+    if (s.url) URL.revokeObjectURL(s.url);
+    if (s.videoUrl) URL.revokeObjectURL(s.videoUrl);
+  }
+  function clearAllShots() {
+    shots.forEach(function (s, i) {
+      if (s) {
+        revokeShotMedia(s);
+        strip.clearPhoto(i);
+      }
+    });
+    shots = new Array(TOTAL).fill(null);
+    lastCapturedIdx = null;
   }
 
   /* ---------- Pesan di atas viewfinder ---------- */
@@ -114,9 +194,9 @@
     return 'generic';
   }
 
-
   /* ---------- Kamera: webcam bawaan laptop ---------- */
   function stopStream() {
+    abortClipRecording();
     stopLive();
     stopHubWebRTC();
     if (stream) {
@@ -131,8 +211,6 @@
     video.srcObject = null;
   }
 
-  // Jika deviceId dipilih, gunakan kamera tersebut.
-  // Jika tidak, biarkan browser memilih kamera default laptop.
   function gum(videoConstraints) {
     return navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -165,8 +243,6 @@
       return Promise.resolve();
     }
 
-    // Hindari memaksakan facingMode atau resolusi tinggi.
-    // Ini lebih kompatibel dengan webcam bawaan laptop.
     var constraints = deviceId
       ? {
           deviceId: { exact: deviceId },
@@ -180,8 +256,6 @@
 
     return gum(constraints)
       .catch(function (err) {
-        // Jika resolusi/perangkat yang dipilih tidak cocok,
-        // coba lagi dengan batasan paling sederhana.
         if (
           err &&
           (
@@ -207,15 +281,10 @@
         video.srcObject = s;
 
         var track = s.getVideoTracks()[0];
-
         if (track) {
           track.onended = onTrackEnded;
-          console.log('Webcam aktif:', track.label || 'Kamera laptop');
-          console.log('Pengaturan webcam:', track.getSettings());
         }
 
-        // Webcam laptop tidak perlu dicerminkan oleh perangkat.
-        // Tampilan selfie tetap bisa dicerminkan melalui CSS.
         mirrored = true;
         vf.classList.toggle('is-mirrored', mirrored);
         btnMirror.setAttribute('aria-pressed', String(mirrored));
@@ -229,7 +298,6 @@
           function onMetadata() {
             clearTimeout(timeout);
             video.onloadedmetadata = null;
-
             if (video.videoWidth > 0 && video.videoHeight > 0) {
               resolve();
             } else {
@@ -237,8 +305,7 @@
             }
           }
 
-          if (video.readyState >= 1 &&
-              video.videoWidth > 0) {
+          if (video.readyState >= 1 && video.videoWidth > 0) {
             clearTimeout(timeout);
             resolve();
           } else {
@@ -263,7 +330,6 @@
       })
       .catch(function (err) {
         console.error('Gagal membuka webcam:', err);
-
         stopStream();
 
         if (err && err.message === 'metadata-timeout') {
@@ -283,9 +349,7 @@
 
   function onTrackEnded() {
     if (ctl) ctl.abort();
-
     stopStream();
-
     if (mode !== 'uploading') {
       showCamError('disconnected');
     }
@@ -298,57 +362,26 @@
 
     return navigator.mediaDevices.enumerateDevices()
       .then(function (all) {
-        var cams = all.filter(function (d) {
-          return d.kind === 'videoinput';
-        });
+        var cams = all.filter(function (d) { return d.kind === 'videoinput'; });
+        var activeTrack = stream && stream.getVideoTracks()[0];
+        var activeId = activeTrack ? activeTrack.getSettings().deviceId : null;
 
-        var activeTrack =
-          stream && stream.getVideoTracks()[0];
-
-        var activeId = activeTrack
-          ? activeTrack.getSettings().deviceId
-          : null;
-
-        // Bangun ulang daftar kamera.
         selCam.innerHTML = '';
-
         cams.forEach(function (cam, i) {
           var option = document.createElement('option');
-
           option.value = cam.deviceId;
-          option.textContent =
-            cam.label || ('Kamera ' + (i + 1));
-
-          if (cam.deviceId === activeId) {
-            option.selected = true;
-          }
-
+          option.textContent = cam.label || ('Kamera ' + (i + 1));
+          if (cam.deviceId === activeId) option.selected = true;
           selCam.appendChild(option);
         });
 
-        // Sembunyikan pilihan jika hanya ada satu kamera.
         camGroup.hidden = cams.length < 2;
-
-        // Sinkronkan pilihan dengan webcam yang sedang aktif.
-        if (activeId) {
-          deviceId = activeId;
-        }
-
-        console.log(
-          'Kamera terdeteksi:',
-          cams.map(function (cam) {
-            return {
-              label: cam.label || '(nama tidak tersedia)',
-              deviceId: cam.deviceId
-            };
-          })
-        );
+        if (activeId) deviceId = activeId;
       })
       .catch(function (err) {
         console.warn('Tidak dapat membaca daftar kamera:', err);
       });
   }
-
 
   /* Panduan crop: area yang benar-benar masuk ke slot (sesuai rasio slot template). */
   function updateGuide(idx) {
@@ -363,7 +396,6 @@
     });
   }
   function nextTarget() { var e = emptyIdx(); return e.length ? e[0] : 0; }
-
 
   /* ---------- Kamera: Perangkat Admin & Canon lewat digiCamControl ---------- */
   function hasSource() {
@@ -487,9 +519,7 @@
     };
 
     postJson(hub.signal_url, { action: 'join', viewer_id: hubViewerId })
-      .then(function () {
-        return pollHubOffer(15);
-      })
+      .then(function () { return pollHubOffer(15); })
       .then(function (offerSdp) {
         if (!offerSdp || hubPc !== pc) return;
         var offerDesc = new RTCSessionDescription(JSON.parse(offerSdp));
@@ -531,9 +561,7 @@
     return fetch(hub.signal_url + '?action=get_offer&viewer_id=' + encodeURIComponent(hubViewerId), { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.ok && d.offer) {
-          return d.offer;
-        }
+        if (d && d.ok && d.offer) return d.offer;
         return sleep(300).then(function () { return pollHubOffer(tries - 1); });
       })
       .catch(function () {
@@ -562,9 +590,7 @@
   }
 
   function fetchLiveFrame() {
-    if (source === 'hub' && hubWebrtcActive) {
-      return Promise.resolve();
-    }
+    if (source === 'hub' && hubWebrtcActive) return Promise.resolve();
 
     var url = '';
     if (source === 'hub' && hub) {
@@ -584,7 +610,6 @@
       .then(setLiveBlob);
   }
 
-  // Live view dibuka butuh waktu; coba beberapa kali sebelum menyerah.
   function waitFirstFrame(tries) {
     return fetchLiveFrame().catch(function (err) {
       if (tries <= 1) {
@@ -605,7 +630,6 @@
     vf.classList.remove('is-mirrored');
     btnMirror.setAttribute('aria-pressed', 'false');
 
-    // Mulai WebRTC P2P langsung untuk 30 FPS instan
     startHubWebRTC();
 
     return fetch(hub.status_url, { credentials: 'same-origin', cache: 'no-store' })
@@ -624,9 +648,7 @@
         startLive();
       })
       .catch(function (err) {
-        if (hubWebrtcActive) {
-          return;
-        }
+        if (hubWebrtcActive) return;
         console.error('Gagal menyambung ke Kamera Admin:', err);
         stopLive();
         live.ok = false;
@@ -664,9 +686,7 @@
     fetchLiveFrame()
       .then(function () { live.fails = 0; })
       .catch(function (err) {
-        if (err && err.name !== 'AbortError') {
-          live.fails++;
-        }
+        if (err && err.name !== 'AbortError') live.fails++;
       })
       .then(function () {
         live.busy = false;
@@ -747,7 +767,7 @@
         e.userMessage = e.message;
         throw e;
       });
-    }, function (err) {
+    }, function () {
       clearTimeout(to);
       var e = new Error('Koneksi ke server terputus saat memotret.');
       e.userMessage = e.message;
@@ -755,11 +775,9 @@
     });
   }
 
-  // Potret dengan kamera Canon → foto resolusi penuh → dipotong sesuai rasio slot di browser.
   function digicamCapture(idx) {
     pauseLive();
     var finish = function () {
-      // digiCamControl bisa menutup live view saat memotret: nyalakan lagi lalu lanjutkan polling.
       postJson(dcc.live_start_url).catch(function () {}).then(resumeLive);
     };
     return captureRequest(false)
@@ -807,7 +825,6 @@
 
       hubSnapshotListeners[cid] = onReady;
 
-      // Jalankan polling paralel sebagai fallback bila WebRTC DataChannel belum tersambung
       sleep(180).then(function () {
         if (isResolved) return;
         return pollHubSnapshot(cid, 35, 150);
@@ -838,9 +855,7 @@
         }
         return waitForHubSnapshot(cid);
       })
-      .then(function (blob) {
-        return createImageBitmap(blob);
-      })
+      .then(function (blob) { return createImageBitmap(blob); })
       .then(function (bmp) {
         return cropToBlob(bmp, bmp.width, bmp.height, idx, false).then(function (b) {
           if (bmp.close) bmp.close();
@@ -849,8 +864,243 @@
       });
   }
 
+  /* ---------- Perekaman Klip Video Per Take (Live Motion) ---------- */
+  function detectSupportedVideoMime() {
+    if (typeof MediaRecorder === 'undefined' || !recCanvas || typeof recCanvas.captureStream !== 'function') {
+      return null;
+    }
+    var candidates = [
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4;codecs=avc1',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm;codecs=vp8',
+      'video/webm'
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function currentLiveVisualSource() {
+    var useLiveImg = (source === 'digicam' || (source === 'hub' && !hubWebrtcActive));
+    if (useLiveImg) {
+      if (liveImg && liveImg.complete && liveImg.naturalWidth > 0 && liveImg.naturalHeight > 0) {
+        return { el: liveImg, w: liveImg.naturalWidth, h: liveImg.naturalHeight, flip: mirrored };
+      }
+      return null;
+    }
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      return { el: video, w: video.videoWidth, h: video.videoHeight, flip: mirrored };
+    }
+    return null;
+  }
+
+  function drawCroppedToCanvas(targetCtx, cw, ch, el, sw0, sh0, idx, flip) {
+    if (!sw0 || !sh0) return;
+    var a = slotAspect(idx), sa = sw0 / sh0, sw, sh;
+    if (a >= sa) { sw = sw0; sh = sw0 / a; } else { sh = sh0; sw = sh0 * a; }
+    var sx = (sw0 - sw) / 2, sy = (sh0 - sh) / 2;
+    targetCtx.save();
+    if (flip) {
+      targetCtx.translate(cw, 0);
+      targetCtx.scale(-1, 1);
+    }
+    targetCtx.drawImage(el, sx, sy, sw, sh, 0, 0, cw, ch);
+    targetCtx.restore();
+  }
+
+  function stopRecStreamTracks(rec) {
+    if (!rec) return;
+    if (rec.drawTimer) { clearInterval(rec.drawTimer); rec.drawTimer = null; }
+    if (rec.stream) {
+      try {
+        rec.stream.getTracks().forEach(function (t) { t.stop(); });
+      } catch (_) {}
+      rec.stream = null;
+    }
+    if (vfRec) vfRec.hidden = true;
+  }
+
+  function startClipRecording(idx) {
+    abortClipRecording();
+    var preferredMime = detectSupportedVideoMime();
+    if (preferredMime === null) return;
+
+    var visual = currentLiveVisualSource();
+    if (!visual) return;
+
+    var a = slotAspect(idx);
+    var rw, rh;
+    if (a >= 1) {
+      rw = 640;
+      rh = Math.round((640 / a) / 2) * 2;
+    } else {
+      rh = 640;
+      rw = Math.round((640 * a) / 2) * 2;
+    }
+    rw = Math.max(240, rw);
+    rh = Math.max(240, rh);
+    recCanvas.width = rw;
+    recCanvas.height = rh;
+
+    var recCtx = recCanvas.getContext('2d');
+    if (!recCtx) return;
+
+    // Gambar frame awal sebelum captureStream agar detik pertama tidak kosong
+    drawCroppedToCanvas(recCtx, rw, rh, visual.el, visual.w, visual.h, idx, visual.flip);
+
+    var recStream = null;
+    try {
+      recStream = recCanvas.captureStream(24);
+    } catch (e) {
+      console.warn('captureStream tidak didukung:', e);
+      return;
+    }
+
+    var recorder = null;
+    var recOpts = { videoBitsPerSecond: 900000 };
+    if (preferredMime) recOpts.mimeType = preferredMime;
+    try {
+      recorder = new MediaRecorder(recStream, recOpts);
+    } catch (_) {
+      try {
+        recorder = preferredMime ? new MediaRecorder(recStream, { mimeType: preferredMime }) : new MediaRecorder(recStream);
+      } catch (err) {
+        console.warn('MediaRecorder gagal dibuat:', err);
+        try { recStream.getTracks().forEach(function (t) { t.stop(); }); } catch (_) {}
+        return;
+      }
+    }
+
+    var rec = {
+      recorder: recorder,
+      stream: recStream,
+      ctx: recCtx,
+      rw: rw,
+      rh: rh,
+      idx: idx,
+      chunks: [],
+      mime: recorder.mimeType || preferredMime || 'video/webm',
+      drawTimer: null,
+      cancelled: false,
+      startTime: Date.now()
+    };
+    activeRec = rec;
+
+    recorder.ondataavailable = function (ev) {
+      if (ev && ev.data && ev.data.size > 0 && !rec.cancelled) {
+        rec.chunks.push(ev.data);
+      }
+    };
+
+    rec.drawTimer = setInterval(function () {
+      if (rec.cancelled || activeRec !== rec) return;
+      var v = currentLiveVisualSource();
+      if (v) {
+        drawCroppedToCanvas(rec.ctx, rec.rw, rec.rh, v.el, v.w, v.h, rec.idx, v.flip);
+      }
+    }, 42);
+
+    try {
+      recorder.start(250);
+      if (vfRec) vfRec.hidden = false;
+    } catch (err) {
+      console.warn('MediaRecorder start gagal:', err);
+      abortClipRecording();
+    }
+  }
+
+  function finishClipRecording(finalPhotoBlob) {
+    var rec = activeRec;
+    if (!rec) return Promise.resolve(null);
+    activeRec = null;
+
+    if (rec.drawTimer) { clearInterval(rec.drawTimer); rec.drawTimer = null; }
+
+    // Tampilkan frame akhir hasil jepretan sesaat supaya video berhenti tepat pada pose akhir
+    var holdFinalFrame = Promise.resolve();
+    if (finalPhotoBlob && window.createImageBitmap && !rec.cancelled) {
+      holdFinalFrame = createImageBitmap(finalPhotoBlob).then(function (bmp) {
+        try {
+          rec.ctx.drawImage(bmp, 0, 0, rec.rw, rec.rh);
+          if (bmp.close) bmp.close();
+        } catch (_) {}
+        return new Promise(function (res) { setTimeout(res, 240); });
+      }).catch(function () {});
+    }
+
+    return holdFinalFrame.then(function () {
+      return new Promise(function (resolve) {
+        if (rec.cancelled || rec.recorder.state === 'inactive') {
+          stopRecStreamTracks(rec);
+          resolve(null);
+          return;
+        }
+
+        var done = false;
+        var finishTimer = setTimeout(function () {
+          if (done) return;
+          done = true;
+          stopRecStreamTracks(rec);
+          resolve(buildVideoResult(rec));
+        }, 1500);
+
+        rec.recorder.onstop = function () {
+          if (done) return;
+          done = true;
+          clearTimeout(finishTimer);
+          stopRecStreamTracks(rec);
+          resolve(buildVideoResult(rec));
+        };
+
+        try {
+          rec.recorder.stop();
+        } catch (_) {
+          if (!done) {
+            done = true;
+            clearTimeout(finishTimer);
+            stopRecStreamTracks(rec);
+            resolve(null);
+          }
+        }
+      });
+    });
+  }
+
+  function buildVideoResult(rec) {
+    if (rec.cancelled || !rec.chunks || !rec.chunks.length) return null;
+    var mime = rec.recorder.mimeType || rec.mime || 'video/webm';
+    var videoBlob = new Blob(rec.chunks, { type: mime });
+    if (!videoBlob || videoBlob.size < 128) return null;
+    return {
+      videoBlob: videoBlob,
+      videoUrl: URL.createObjectURL(videoBlob),
+      videoMime: mime,
+      durationMs: Math.max(400, Date.now() - rec.startTime)
+    };
+  }
+
+  function abortClipRecording() {
+    var rec = activeRec;
+    if (!rec) {
+      if (vfRec) vfRec.hidden = true;
+      return;
+    }
+    activeRec = null;
+    rec.cancelled = true;
+    rec.chunks = [];
+    if (rec.recorder && rec.recorder.state !== 'inactive') {
+      try { rec.recorder.onstop = null; rec.recorder.stop(); } catch (_) {}
+    }
+    stopRecStreamTracks(rec);
+  }
+
   /* ---------- Ambil gambar ---------- */
-  function cropToBlob(source, sw0, sh0, idx, flip) {
+  function cropToBlob(sourceEl, sw0, sh0, idx, flip) {
     var a = slotAspect(idx), sa = sw0 / sh0, sw, sh;
     if (a >= sa) { sw = sw0; sh = sw0 / a; } else { sh = sh0; sw = sh0 * a; }
     var sx = (sw0 - sw) / 2, sy = (sh0 - sh) / 2;
@@ -860,7 +1110,7 @@
     var ctx = canvas.getContext('2d');
     ctx.save();
     if (flip) { ctx.translate(cw, 0); ctx.scale(-1, 1); }
-    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
+    ctx.drawImage(sourceEl, sx, sy, sw, sh, 0, 0, cw, ch);
     ctx.restore();
     return new Promise(function (res) { canvas.toBlob(res, 'image/jpeg', 0.92); });
   }
@@ -870,12 +1120,20 @@
     return cropToBlob(video, video.videoWidth, video.videoHeight, idx, mirrored);
   }
 
-  function putShot(idx, blob) {
-    if (shots[idx]) URL.revokeObjectURL(shots[idx].url);
+  function putShot(idx, blob, videoData) {
+    if (shots[idx]) revokeShotMedia(shots[idx]);
     var url = URL.createObjectURL(blob);
-    shots[idx] = { blob: blob, url: url };
+    shots[idx] = {
+      blob: blob,
+      url: url,
+      videoBlob: videoData ? videoData.videoBlob : null,
+      videoUrl: videoData ? videoData.videoUrl : null,
+      videoMime: videoData ? videoData.videoMime : null,
+      durationMs: videoData ? videoData.durationMs : 0
+    };
     strip.setPhoto(idx, url, true);
     lastCapturedIdx = idx;
+    vfPromptPreferVideo = !!(videoData && videoData.videoUrl);
     say('Foto ' + (idx + 1) + ' tersimpan.');
   }
 
@@ -897,9 +1155,20 @@
 
   function captureOne(idx, signal) {
     setTarget(idx);
+    var recWindow = Math.min(Math.max(1, countdown), 4);
+    var recStarted = false;
     var chain = Promise.resolve();
     for (var n = countdown; n > 0; n--) {
-      (function (k) { chain = chain.then(function () { showTick(k); return sleep(1000, signal); }); })(n);
+      (function (k) {
+        chain = chain.then(function () {
+          if (!recStarted && k <= recWindow) {
+            recStarted = true;
+            startClipRecording(idx);
+          }
+          showTick(k);
+          return sleep(1000, signal);
+        });
+      })(n);
     }
     return chain.then(function () {
       hideTick();
@@ -907,17 +1176,25 @@
       return grabFrame(idx);
     }).then(function (blob) {
       if (!blob) throw new Error('Gagal membuat gambar dari kamera.');
-      putShot(idx, blob);
+      return finishClipRecording(blob).then(function (videoData) {
+        putShot(idx, blob, videoData);
+      });
+    }).catch(function (err) {
+      abortClipRecording();
+      throw err;
     });
   }
 
-  function runSequence(indices) {
+  function runSequence(indices, opts) {
+    opts = opts || {};
     if (mode !== 'ready' || !hasSource() || !indices.length) return;
     if (advanceMode === 'manual' && indices.length > 1) {
       indices = [indices[0]];
     }
+    closeReviewModal();
     ctl = new AbortController();
     var signal = ctl.signal;
+    var seqSucceeded = false;
     mode = 'running';
     if (vfPrompt) vfPrompt.hidden = true;
     render();
@@ -931,15 +1208,38 @@
         });
       }
     });
-    chain.catch(function (err) {
-      if (!err || err.name !== 'AbortError') { console.error(err); PB.toast((err && err.userMessage) || 'Foto gagal diambil. Coba lagi.', 'error', 7000); }
+    chain.then(function () {
+      seqSucceeded = true;
+    }).catch(function (err) {
+      abortClipRecording();
+      if (!err || err.name !== 'AbortError') {
+        console.error(err);
+        PB.toast((err && err.userMessage) || 'Foto gagal diambil. Coba lagi.', 'error', 7000);
+      }
     }).then(function () {
       ctl = null;
       hideTick();
       mode = hasSource() ? 'ready' : 'error';
       setTarget(null);
       render();
-      if (allFilled()) say('Semua foto siap. Tinjau hasilnya lalu simpan.');
+      if (seqSucceeded && allFilled()) {
+        say('Semua foto siap. Tinjau hasilnya lalu simpan.');
+        setTimeout(function () {
+          if (mode === 'ready' && allFilled() && (!reviewModal || !reviewModal.open)) {
+            if (opts.returnToFocus !== undefined && opts.returnToFocus !== null) {
+              openReviewModal('focus', opts.returnToFocus);
+            } else {
+              openReviewModal('grid');
+            }
+          }
+        }, 420);
+      } else if (seqSucceeded && opts.reopenAfterRetake) {
+        setTimeout(function () {
+          if (mode === 'ready' && filled() > 0 && (!reviewModal || !reviewModal.open)) {
+            openReviewModal('focus', indices[0]);
+          }
+        }, 380);
+      }
     });
   }
 
@@ -962,9 +1262,7 @@
       return;
     }
     disarm();
-    shots.forEach(function (s, i) { if (s) { URL.revokeObjectURL(s.url); strip.clearPhoto(i); } });
-    shots = new Array(TOTAL).fill(null);
-    lastCapturedIdx = null;
+    clearAllShots();
     setTarget(null);
     if (vfPrompt) vfPrompt.hidden = true;
     render();
@@ -972,17 +1270,49 @@
   }
   function disarm() { armedReset = false; clearTimeout(armTimer); btnReset.textContent = 'Ulangi semua'; }
 
-  function retake(idx) {
+  function retake(idx, opts) {
     if (mode !== 'ready' || !shots[idx]) return;
     disarm();
-    runSequence([idx]);
+    runSequence([idx], opts);
   }
 
-  /* ---------- Render UI ---------- */
+  /* ---------- Render Viewfinder Prompt ---------- */
+  function syncVfPromptMedia(shot) {
+    if (!vfPromptMedia || !vfPromptThumb || !vfPromptVideo) return;
+    if (!shot) {
+      vfPromptThumb.hidden = true;
+      vfPromptVideo.hidden = true;
+      try { vfPromptVideo.pause(); } catch (_) {}
+      if (btnVfMediaToggle) btnVfMediaToggle.hidden = true;
+      return;
+    }
+
+    var hasVid = !!shot.videoUrl;
+    if (btnVfMediaToggle) {
+      btnVfMediaToggle.hidden = !hasVid;
+      btnVfMediaToggle.textContent = (hasVid && vfPromptPreferVideo) ? 'VIDEO' : 'FOTO';
+    }
+
+    if (hasVid && vfPromptPreferVideo) {
+      if (vfPromptVideo.getAttribute('src') !== shot.videoUrl) {
+        vfPromptVideo.src = shot.videoUrl;
+      }
+      vfPromptVideo.poster = shot.url;
+      vfPromptVideo.hidden = false;
+      vfPromptThumb.hidden = true;
+      vfPromptVideo.play().catch(function () {});
+    } else {
+      try { vfPromptVideo.pause(); } catch (_) {}
+      vfPromptVideo.hidden = true;
+      vfPromptThumb.src = shot.url;
+      vfPromptThumb.hidden = false;
+    }
+  }
+
+  /* ---------- Render UI Utama ---------- */
   function render() {
     var n = filled();
     var busy = mode === 'running' || mode === 'uploading';
-    // Tombol utama & tombol ulangi
     btnMain.classList.remove('btn--primary', 'btn--danger', 'btn--success');
     if (mode === 'running') {
       btnMain.textContent = 'Batalkan';
@@ -1016,10 +1346,25 @@
       btnMain.disabled = mode !== 'ready';
       if (btnRetake) btnRetake.hidden = true;
     }
+
+    if (btnPreviewAll) {
+      btnPreviewAll.hidden = n === 0 || busy;
+      btnPreviewAll.disabled = mode !== 'ready';
+      var previewLbl = allFilled()
+        ? 'Preview Semua Foto & Video'
+        : ('Preview Foto & Video (' + n + '/' + TOTAL + ')');
+      if (btnPreviewAllLabel) btnPreviewAllLabel.textContent = previewLbl;
+      else btnPreviewAll.textContent = previewLbl;
+    }
+    if (btnSidePreview) {
+      btnSidePreview.hidden = n === 0 || busy;
+      btnSidePreview.disabled = mode !== 'ready';
+    }
+
     btnReset.hidden = !n;
     btnReset.disabled = mode !== 'ready';
     btnMain.setAttribute('aria-busy', String(mode === 'init'));
-    // Kontrol saat sibuk
+
     Array.prototype.forEach.call(document.querySelectorAll('[data-secs]'), function (b) {
       b.disabled = busy;
       b.setAttribute('aria-pressed', String(Number(b.dataset.secs) === countdown));
@@ -1031,20 +1376,16 @@
     selCam.disabled = busy;
     srcSelect.disabled = busy;
 
-    // Viewfinder prompt (interaktif setelah jepret foto - HANYA tampil jika mode Manual aktif)
+    // Viewfinder prompt (hanya saat mode Manual aktif)
     if (vfPrompt) {
       if (mode === 'ready' && n > 0 && advanceMode === 'manual') {
         vfPrompt.hidden = false;
+        var activeShot = (lastCapturedIdx !== null && shots[lastCapturedIdx]) ? shots[lastCapturedIdx] : null;
+        syncVfPromptMedia(activeShot);
+
         if (allFilled()) {
-          // Semua foto selesai diambil (Review Sesi Manual)
-          if (vfPromptThumb && lastCapturedIdx !== null && shots[lastCapturedIdx]) {
-            vfPromptThumb.src = shots[lastCapturedIdx].url;
-            vfPromptThumb.hidden = false;
-          } else if (vfPromptThumb) {
-            vfPromptThumb.hidden = true;
-          }
           if (vfPromptTitle) vfPromptTitle.textContent = 'Semua Foto Selesai (' + TOTAL + '/' + TOTAL + ')';
-          if (vfPromptSub) vfPromptSub.textContent = 'Puas dengan hasilnya? Ulangi bila belum puas.';
+          if (vfPromptSub) vfPromptSub.textContent = 'Tinjau semua foto & video sebelum menyimpan.';
           if (btnVfRetake) btnVfRetake.hidden = true;
           if (btnVfNext) btnVfNext.hidden = true;
           if (btnVfRetakeSession) {
@@ -1056,17 +1397,14 @@
             btnVfFinish.textContent = 'Simpan & Selesai';
           }
         } else {
-          // Jeda manual setelah mengambil satu foto
           var nextSlotNum = nextTarget() + 1;
           var curNum = (lastCapturedIdx !== null) ? (lastCapturedIdx + 1) : n;
-          if (vfPromptThumb && lastCapturedIdx !== null && shots[lastCapturedIdx]) {
-            vfPromptThumb.src = shots[lastCapturedIdx].url;
-            vfPromptThumb.hidden = false;
-          } else if (vfPromptThumb) {
-            vfPromptThumb.hidden = true;
-          }
           if (vfPromptTitle) vfPromptTitle.textContent = 'Foto ' + curNum + ' Selesai!';
-          if (vfPromptSub) vfPromptSub.textContent = 'Puas dengan pose ini? Ulangi bila belum puas.';
+          if (vfPromptSub) {
+            vfPromptSub.textContent = (activeShot && activeShot.videoUrl)
+              ? 'Pratinjau video & foto siap ditinjau.'
+              : 'Puas dengan pose ini? Ulangi bila belum puas.';
+          }
           if (btnVfRetake) {
             btnVfRetake.hidden = false;
             btnVfRetake.textContent = 'Ulangi Foto ' + curNum;
@@ -1079,8 +1417,8 @@
           if (btnVfFinish) btnVfFinish.hidden = true;
         }
       } else {
-        // Mode Otomatis (Default): Jangan pernah munculkan pop-up yang menghentikan foto!
         vfPrompt.hidden = true;
+        syncVfPromptMedia(null);
       }
     }
 
@@ -1092,24 +1430,25 @@
       progress.appendChild(s);
     }
     progressLabel.textContent = 'Foto ' + n + ' dari ' + TOTAL;
+
     // Petunjuk
     if (mode === 'init') {
       hint.textContent = source === 'digicam' ? 'Menghubungkan ke kamera Canon lewat digiCamControl…' : 'Membuka kamera… izinkan akses kamera jika browser meminta.';
     } else if (mode === 'error') {
       hint.textContent = 'Kamera belum siap. Coba lagi, atau unggah foto manual.';
     } else if (mode === 'running') {
-      hint.textContent = source === 'digicam' ? 'Bersiap, lihat ke kamera. Setelah hitung mundur, tahan pose sampai kamera selesai memotret.' : 'Bersiap, lihat ke kamera. Tekan Esc untuk membatalkan.';
+      hint.textContent = source === 'digicam' ? 'Bersiap, lihat ke kamera. Klip video & foto direkam saat hitung mundur.' : 'Bersiap, lihat ke kamera. Tekan Esc untuk membatalkan.';
     } else if (allFilled()) {
-      hint.textContent = 'Semua foto siap! Jika belum puas, klik “Ulangi Sesi” atau ketuk foto di panel samping untuk mengulang.';
+      hint.textContent = 'Semua foto siap! Klik “Preview Semua Foto & Video” atau ketuk foto di samping untuk meninjau video dan hasil jepretan.';
     } else if (n > 0) {
       var targetNum = nextTarget() + 1;
       if (advanceMode === 'manual') {
-        hint.textContent = 'Foto ' + n + ' tersimpan! Puas dengan hasilnya? Klik “Lanjut ke Foto ' + targetNum + '” atau klik “Ulangi Foto” jika belum puas.';
+        hint.textContent = 'Foto ' + n + ' tersimpan! Klik “Lanjut ke Foto ' + targetNum + '”, tinjau preview semua foto, atau ulangi foto.';
       } else {
-        hint.textContent = 'Klik “Lanjut ke Foto ' + targetNum + '” untuk melanjutkan pemotretan otomatis.';
+        hint.textContent = 'Klik “Lanjut ke Foto ' + targetNum + '” atau “Preview Foto & Video” untuk meninjau hasil sementara.';
       }
     } else {
-      hint.textContent = 'Tekan Spasi atau tombol Mulai foto. Foto diambil dengan hitung mundur ' + countdown + ' detik (' + (advanceMode === 'manual' ? 'Mode manual per foto' : 'Lanjut otomatis') + ').';
+      hint.textContent = 'Tekan Spasi atau Mulai foto. Setiap pose otomatis merekam foto & klip video dengan hitung mundur ' + countdown + ' detik.';
     }
     renderThumbs();
   }
@@ -1124,10 +1463,19 @@
         b.className = 'thumb' + (shots[idx] ? '' : ' is-empty') + (currentTarget === idx ? ' is-target' : '');
         b.style.setProperty('--thumb-ar', String(slotAspect(idx)));
         if (shots[idx]) {
-          b.innerHTML = '<img alt="Foto ' + (idx + 1) + '" src="' + shots[idx].url + '"><span class="thumb__n">' + (idx + 1) + '</span><span class="thumb__retake">Ulangi</span>';
-          b.setAttribute('aria-label', 'Ulangi foto ' + (idx + 1));
+          var badgeHtml = shots[idx].videoUrl
+            ? '<span class="thumb__vid" aria-label="Memiliki klip video">VID</span>'
+            : '';
+          b.innerHTML =
+            '<img alt="Foto ' + (idx + 1) + '" src="' + shots[idx].url + '">' +
+            '<span class="thumb__n">' + (idx + 1) + '</span>' +
+            badgeHtml +
+            '<span class="thumb__retake">Preview</span>';
+          b.setAttribute('aria-label', 'Preview foto dan video ' + (idx + 1));
           b.disabled = mode !== 'ready';
-          b.addEventListener('click', function () { retake(idx); });
+          b.addEventListener('click', function () {
+            openReviewModal('focus', idx);
+          });
         } else {
           b.textContent = String(idx + 1);
           b.disabled = true;
@@ -1138,19 +1486,465 @@
     }
   }
 
-  /* ---------- Unggah foto manual (cadangan bila kamera bermasalah) ---------- */
+  /* ---------- Modal Preview Semua Foto & Video Per Foto ---------- */
+  function stopReelTimer() {
+    if (reviewReelTimer) {
+      clearTimeout(reviewReelTimer);
+      reviewReelTimer = null;
+    }
+  }
+
+  function pauseAllReviewVideos() {
+    stopReelTimer();
+    reviewReelPlaying = false;
+    if (reviewFocusVideo) { try { reviewFocusVideo.pause(); } catch (_) {} }
+    if (reviewReelVideo) { try { reviewReelVideo.pause(); } catch (_) {} }
+    if (reviewGridEl) {
+      Array.prototype.forEach.call(reviewGridEl.querySelectorAll('video'), function (v) {
+        try { v.pause(); } catch (_) {}
+      });
+    }
+    if (reviewStripInst) reviewStripInst.pauseVideos();
+  }
+
+  function openReviewModal(tab, focusIdx) {
+    if (!reviewModal || !filled() || mode === 'running' || mode === 'uploading') return;
+    var taken = takenIndices();
+    if (!taken.length) return;
+
+    reviewTab = tab || 'grid';
+    if (focusIdx !== undefined && focusIdx !== null && shots[focusIdx]) {
+      reviewFocusIdx = focusIdx;
+    } else if (!shots[reviewFocusIdx]) {
+      reviewFocusIdx = taken[0];
+    }
+
+    if (shots[reviewFocusIdx] && shots[reviewFocusIdx].videoUrl) {
+      reviewFocusMedia = 'video';
+    } else {
+      reviewFocusMedia = 'photo';
+    }
+
+    reviewGridMedia = hasAnyVideo() ? 'video' : 'photo';
+    reviewGridPaused = false;
+    reviewStripMode = hasAnyVideo() ? 'video' : 'photo';
+    reviewStripPaused = false;
+    reviewReelIdx = 0;
+
+    renderReviewModal();
+    if (!reviewModal.open) {
+      reviewModal.showModal();
+    }
+  }
+
+  function closeReviewModal() {
+    pauseAllReviewVideos();
+    disarmReviewReset();
+    if (reviewModal && reviewModal.open) {
+      reviewModal.close();
+    }
+  }
+
+  function disarmReviewReset() {
+    armedReviewReset = false;
+    clearTimeout(armReviewTimer);
+    if (reviewBtnResetAll) reviewBtnResetAll.textContent = 'Ulangi Semua';
+  }
+
+  function renderReviewModal() {
+    if (!reviewModal) return;
+    var n = filled();
+    var anyVid = hasAnyVideo();
+
+    if (reviewModalSub) {
+      reviewModalSub.textContent = allFilled()
+        ? ('Semua ' + TOTAL + ' pose selesai. Periksa setiap video dan foto sebelum menyimpan.')
+        : (n + ' dari ' + TOTAL + ' foto sudah diambil. Kamu bisa tinjau atau ulangi foto mana saja.');
+    }
+    if (reviewModalStatus) {
+      reviewModalStatus.textContent = 'Terisi: ' + n + ' / ' + TOTAL + ' foto';
+    }
+
+    if (reviewBtnContinue) {
+      reviewBtnContinue.hidden = allFilled();
+      if (!allFilled()) {
+        reviewBtnContinue.textContent = 'Lanjut Foto ' + (nextTarget() + 1);
+      }
+    }
+    if (reviewBtnSave) {
+      reviewBtnSave.hidden = !allFilled();
+    }
+
+    // Sinkronkan tab aktif
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-review-tab]'), function (btn) {
+      var active = btn.dataset.reviewTab === reviewTab;
+      btn.setAttribute('aria-selected', String(active));
+      btn.classList.toggle('is-active', active);
+    });
+
+    reviewPanelGrid.hidden = reviewTab !== 'grid';
+    reviewPanelFocus.hidden = reviewTab !== 'focus';
+    reviewPanelReel.hidden = reviewTab !== 'reel';
+    reviewPanelStrip.hidden = reviewTab !== 'strip';
+    if (reviewGridTools) reviewGridTools.hidden = reviewTab !== 'grid';
+
+    // Hentikan video dari tab yang tidak terlihat agar hemat CPU/memori
+    if (reviewTab !== 'focus' && reviewFocusVideo) {
+      try { reviewFocusVideo.pause(); } catch (_) {}
+    }
+    if (reviewTab !== 'reel') {
+      stopReelTimer();
+      reviewReelPlaying = false;
+      if (reviewReelVideo) { try { reviewReelVideo.pause(); } catch (_) {} }
+    }
+    if (reviewTab !== 'strip' && reviewStripInst) {
+      reviewStripInst.pauseVideos();
+    }
+    if (reviewTab !== 'grid' && reviewGridEl) {
+      Array.prototype.forEach.call(reviewGridEl.querySelectorAll('video'), function (v) {
+        try { v.pause(); } catch (_) {}
+      });
+    }
+
+    if (reviewTab === 'grid') {
+      renderReviewGrid(anyVid);
+    } else if (reviewTab === 'focus') {
+      renderReviewFocus();
+    } else if (reviewTab === 'reel') {
+      renderReviewReel(true);
+    } else if (reviewTab === 'strip') {
+      renderReviewStrip(anyVid);
+    }
+  }
+
+  function renderReviewGrid(anyVid) {
+    if (!reviewGridEl) return;
+
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-grid-media]'), function (btn) {
+      var isVidBtn = btn.dataset.gridMedia === 'video';
+      btn.disabled = isVidBtn && !anyVid;
+      btn.setAttribute('aria-pressed', String(btn.dataset.gridMedia === reviewGridMedia));
+    });
+    if (btnGridPlayPause) {
+      btnGridPlayPause.hidden = reviewGridMedia !== 'video' || !anyVid;
+      btnGridPlayPause.setAttribute('aria-pressed', String(reviewGridPaused));
+      btnGridPlayPause.textContent = reviewGridPaused ? 'Putar Video' : 'Jeda Video';
+    }
+
+    reviewGridEl.innerHTML = '';
+
+    for (var i = 0; i < TOTAL; i++) {
+      (function (idx) {
+        var shot = shots[idx];
+        var ar = slotAspect(idx);
+        var card = document.createElement('article');
+        card.className = 'review-card' + (shot ? '' : ' is-empty');
+
+        if (!shot) {
+          card.innerHTML =
+            '<div class="review-card__head">' +
+              '<span class="review-card__num">FOTO ' + (idx + 1) + '</span>' +
+              '<span class="badge badge--off">BELUM DIAMBIL</span>' +
+            '</div>' +
+            '<div class="review-card__stage review-card__stage--empty" style="aspect-ratio:' + ar.toFixed(4) + '">' +
+              '<span>Slot ini masih kosong</span>' +
+            '</div>' +
+            '<div class="review-card__actions">' +
+              '<button type="button" class="btn btn--primary btn--sm btn--block" data-card-capture="' + idx + '">Ambil Foto ' + (idx + 1) + '</button>' +
+            '</div>';
+          card.querySelector('[data-card-capture]').addEventListener('click', function () {
+            closeReviewModal();
+            runSequence([idx]);
+          });
+          reviewGridEl.appendChild(card);
+          return;
+        }
+
+        var hasVid = !!shot.videoUrl;
+        var cardMode = (reviewGridMedia === 'video' && hasVid) ? 'video' : 'photo';
+
+        var stage = document.createElement('div');
+        stage.className = 'review-card__stage';
+        stage.style.aspectRatio = ar.toFixed(4);
+
+        var img = document.createElement('img');
+        img.src = shot.url;
+        img.alt = 'Foto ' + (idx + 1);
+        img.hidden = cardMode === 'video';
+        stage.appendChild(img);
+
+        var vid = null;
+        if (hasVid) {
+          vid = document.createElement('video');
+          vid.src = shot.videoUrl;
+          vid.poster = shot.url;
+          vid.muted = true;
+          vid.loop = true;
+          vid.playsInline = true;
+          vid.autoplay = !reviewGridPaused && cardMode === 'video';
+          vid.setAttribute('muted', '');
+          vid.setAttribute('loop', '');
+          vid.setAttribute('playsinline', '');
+          vid.setAttribute('aria-label', 'Video preview foto ' + (idx + 1));
+          vid.hidden = cardMode !== 'video';
+          stage.appendChild(vid);
+        }
+
+        var head = document.createElement('div');
+        head.className = 'review-card__head';
+        var durTxt = (hasVid && shot.durationMs) ? (' (' + (shot.durationMs / 1000).toFixed(1) + ' dtk)') : '';
+        head.innerHTML =
+          '<span class="review-card__num">FOTO ' + (idx + 1) + '</span>' +
+          '<span class="badge ' + (hasVid ? 'badge--pink' : 'badge--off') + '">' +
+            (hasVid ? ('VIDEO' + durTxt) : 'FOTO SAJA') +
+          '</span>';
+
+        var actions = document.createElement('div');
+        actions.className = 'review-card__actions';
+
+        if (hasVid) {
+          var toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'btn btn--ghost btn--xs';
+          toggleBtn.textContent = cardMode === 'video' ? 'Lihat Foto' : 'Putar Video';
+          toggleBtn.addEventListener('click', function () {
+            var nextVideo = vid.hidden;
+            vid.hidden = !nextVideo;
+            img.hidden = nextVideo;
+            toggleBtn.textContent = nextVideo ? 'Lihat Foto' : 'Putar Video';
+            if (nextVideo) {
+              vid.play().catch(function () {});
+            } else {
+              try { vid.pause(); } catch (_) {}
+            }
+          });
+          actions.appendChild(toggleBtn);
+        }
+
+        var zoomBtn = document.createElement('button');
+        zoomBtn.type = 'button';
+        zoomBtn.className = 'btn btn--ghost btn--xs';
+        zoomBtn.textContent = 'Perbesar';
+        zoomBtn.addEventListener('click', function () {
+          reviewTab = 'focus';
+          reviewFocusIdx = idx;
+          reviewFocusMedia = hasVid ? 'video' : 'photo';
+          renderReviewModal();
+        });
+        actions.appendChild(zoomBtn);
+
+        var retakeBtn = document.createElement('button');
+        retakeBtn.type = 'button';
+        retakeBtn.className = 'btn btn--ghost btn--xs';
+        retakeBtn.textContent = 'Ulangi';
+        retakeBtn.addEventListener('click', function () {
+          retake(idx, { returnToFocus: null, reopenAfterRetake: !allFilled() });
+        });
+        actions.appendChild(retakeBtn);
+
+        card.appendChild(head);
+        card.appendChild(stage);
+        card.appendChild(actions);
+        reviewGridEl.appendChild(card);
+
+        if (vid && cardMode === 'video' && !reviewGridPaused) {
+          vid.play().catch(function () {});
+        }
+      })(i);
+    }
+  }
+
+  function renderReviewFocus() {
+    var taken = takenIndices();
+    if (!taken.length) return;
+    if (!shots[reviewFocusIdx]) reviewFocusIdx = taken[0];
+
+    var shot = shots[reviewFocusIdx];
+    var hasVid = !!shot.videoUrl;
+    if (!hasVid && reviewFocusMedia === 'video') reviewFocusMedia = 'photo';
+
+    var ar = slotAspect(reviewFocusIdx);
+    if (reviewFocusStage) {
+      reviewFocusStage.style.aspectRatio = ar.toFixed(4);
+    }
+    if (reviewFocusBadge) {
+      reviewFocusBadge.textContent = 'FOTO ' + (reviewFocusIdx + 1) + ' / ' + TOTAL;
+    }
+    if (reviewFocusNote) {
+      reviewFocusNote.textContent = hasVid
+        ? ('Klip video tersedia (' + ((shot.durationMs || 3000) / 1000).toFixed(1) + ' dtk)')
+        : 'Diambil tanpa klip video (unggah manual atau peramban tidak mendukung rekam klip).';
+    }
+
+    if (btnFocusVideo) {
+      btnFocusVideo.disabled = !hasVid;
+      btnFocusVideo.setAttribute('aria-pressed', String(reviewFocusMedia === 'video' && hasVid));
+    }
+    if (btnFocusPhoto) {
+      btnFocusPhoto.setAttribute('aria-pressed', String(reviewFocusMedia === 'photo' || !hasVid));
+    }
+
+    if (reviewFocusMedia === 'video' && hasVid) {
+      reviewFocusImg.hidden = true;
+      if (reviewFocusVideo.getAttribute('src') !== shot.videoUrl) {
+        reviewFocusVideo.src = shot.videoUrl;
+      }
+      reviewFocusVideo.poster = shot.url;
+      reviewFocusVideo.hidden = false;
+      reviewFocusVideo.play().catch(function () {});
+    } else {
+      try { reviewFocusVideo.pause(); } catch (_) {}
+      reviewFocusVideo.hidden = true;
+      reviewFocusImg.src = shot.url;
+      reviewFocusImg.alt = 'Detail foto ' + (reviewFocusIdx + 1);
+      reviewFocusImg.hidden = false;
+    }
+
+    var pos = taken.indexOf(reviewFocusIdx);
+    if (btnFocusPrev) btnFocusPrev.disabled = taken.length < 2 || pos <= 0;
+    if (btnFocusNext) btnFocusNext.disabled = taken.length < 2 || pos >= taken.length - 1;
+    if (btnFocusRetake) {
+      btnFocusRetake.textContent = 'Ulangi Foto ' + (reviewFocusIdx + 1);
+    }
+
+    if (reviewFocusDots) {
+      reviewFocusDots.innerHTML = '';
+      taken.forEach(function (slotIdx) {
+        var dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'chip' + (slotIdx === reviewFocusIdx ? ' is-active' : '');
+        dot.textContent = 'Foto ' + (slotIdx + 1);
+        dot.setAttribute('aria-pressed', String(slotIdx === reviewFocusIdx));
+        dot.addEventListener('click', function () {
+          reviewFocusIdx = slotIdx;
+          if (shots[slotIdx] && shots[slotIdx].videoUrl) reviewFocusMedia = 'video';
+          renderReviewFocus();
+        });
+        reviewFocusDots.appendChild(dot);
+      });
+    }
+  }
+
+  function renderReviewReel(autoStart) {
+    var taken = takenIndices();
+    if (!taken.length) return;
+    stopReelTimer();
+
+    if (reviewReelIdx < 0 || reviewReelIdx >= taken.length) {
+      reviewReelIdx = 0;
+    }
+    if (autoStart) reviewReelPlaying = true;
+
+    var slotIdx = taken[reviewReelIdx];
+    var shot = shots[slotIdx];
+    var ar = slotAspect(slotIdx);
+
+    if (reviewReelStage) reviewReelStage.style.aspectRatio = ar.toFixed(4);
+    if (reviewReelBadge) reviewReelBadge.textContent = 'FOTO ' + (slotIdx + 1) + ' / ' + TOTAL;
+
+    // Bangun tombol timeline
+    if (reviewReelTimeline) {
+      reviewReelTimeline.innerHTML = '';
+      taken.forEach(function (sIdx, tPos) {
+        var item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'reel-step' + (tPos === reviewReelIdx ? ' is-active' : '');
+        item.innerHTML =
+          '<img src="' + shots[sIdx].url + '" alt="Thumb foto ' + (sIdx + 1) + '">' +
+          '<span>' + (sIdx + 1) + (shots[sIdx].videoUrl ? ' • VID' : '') + '</span>';
+        item.addEventListener('click', function () {
+          reviewReelIdx = tPos;
+          renderReviewReel(true);
+        });
+        reviewReelTimeline.appendChild(item);
+      });
+    }
+
+    if (btnReelToggle) {
+      btnReelToggle.textContent = reviewReelPlaying ? 'Jeda' : 'Putar';
+    }
+
+    function advanceReel() {
+      if (!reviewReelPlaying) return;
+      reviewReelIdx = (reviewReelIdx + 1) % taken.length;
+      renderReviewReel(true);
+    }
+
+    if (shot.videoUrl) {
+      if (reviewReelKind) reviewReelKind.textContent = 'KLIP VIDEO';
+      reviewReelImg.hidden = true;
+      reviewReelVideo.hidden = false;
+      reviewReelVideo.loop = false;
+      reviewReelVideo.muted = true;
+      reviewReelVideo.src = shot.videoUrl;
+      reviewReelVideo.poster = shot.url;
+      reviewReelVideo.onended = function () {
+        if (reviewReelPlaying) advanceReel();
+      };
+      if (reviewReelPlaying) {
+        reviewReelVideo.play().catch(function () {});
+      } else {
+        try { reviewReelVideo.pause(); } catch (_) {}
+      }
+    } else {
+      if (reviewReelKind) reviewReelKind.textContent = 'FOTO SLIDE';
+      try { reviewReelVideo.pause(); } catch (_) {}
+      reviewReelVideo.onended = null;
+      reviewReelVideo.hidden = true;
+      reviewReelImg.src = shot.url;
+      reviewReelImg.alt = 'Foto ' + (slotIdx + 1);
+      reviewReelImg.hidden = false;
+      if (reviewReelPlaying) {
+        reviewReelTimer = setTimeout(advanceReel, 2200);
+      }
+    }
+  }
+
+  function renderReviewStrip(anyVid) {
+    if (!reviewStripHost) return;
+    if (!reviewStripInst) {
+      reviewStripInst = PB.strip.build(reviewStripHost, tpl);
+    }
+    if (btnStripModeVideo) {
+      btnStripModeVideo.disabled = !anyVid;
+    }
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-strip-mode]'), function (btn) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.stripMode === reviewStripMode));
+    });
+    if (btnStripPlayPause) {
+      btnStripPlayPause.hidden = reviewStripMode !== 'video' || !anyVid;
+      btnStripPlayPause.textContent = reviewStripPaused ? 'Putar Strip' : 'Jeda Strip';
+    }
+
+    for (var i = 0; i < TOTAL; i++) {
+      var shot = shots[i];
+      if (!shot) {
+        reviewStripInst.clearPhoto(i);
+      } else if (reviewStripMode === 'video' && shot.videoUrl) {
+        reviewStripInst.setVideo(i, shot.videoUrl, shot.url);
+      } else {
+        reviewStripInst.setPhoto(i, shot.url, false);
+      }
+    }
+    if (reviewStripMode === 'video') {
+      if (reviewStripPaused) reviewStripInst.pauseVideos();
+      else reviewStripInst.playVideos();
+    }
+  }
+
+  /* ---------- Unggah foto manual ---------- */
   function onManualFiles(files) {
     var list = Array.prototype.slice.call(files).filter(function (f) { return /^image\/(jpeg|png)$/.test(f.type); });
     if (!list.length) { PB.toast('Pilih file JPG atau PNG.', 'error'); return; }
     var targets = emptyIdx();
-    if (!targets.length) { PB.toast('Semua slot sudah terisi. Klik foto untuk mengulang.', 'info'); return; }
+    if (!targets.length) { PB.toast('Semua slot sudah terisi. Klik foto untuk meninjau atau mengulang.', 'info'); return; }
     var chain = Promise.resolve();
     list.slice(0, targets.length).forEach(function (f, k) {
       chain = chain.then(function () {
         return createImageBitmap(f).then(function (bmp) {
           return cropToBlob(bmp, bmp.width, bmp.height, targets[k], false).then(function (blob) {
             if (bmp.close) bmp.close();
-            putShot(targets[k], blob);
+            putShot(targets[k], blob, null);
           });
         });
       });
@@ -1158,6 +1952,9 @@
     chain.catch(function (e) { console.error(e); PB.toast('Gagal membaca gambar.', 'error'); }).then(function () {
       if (mode === 'error') { mode = 'ready'; hideMsg(); }
       render();
+      if (allFilled() && (!reviewModal || !reviewModal.open)) {
+        openReviewModal('grid');
+      }
     });
   }
 
@@ -1171,9 +1968,15 @@
 
   function post(retried) {
     var fd = new FormData();
-    shots.forEach(function (s, i) { fd.append('photos[]', s.blob, 'foto-' + (i + 1) + '.jpg'); });
+    shots.forEach(function (s, i) {
+      fd.append('photos[]', s.blob, 'foto-' + (i + 1) + '.jpg');
+      if (s.videoBlob) {
+        var ext = (s.videoMime && s.videoMime.indexOf('mp4') !== -1) ? 'mp4' : 'webm';
+        fd.append('videos[' + i + ']', s.videoBlob, 'video-' + (i + 1) + '.' + ext);
+      }
+    });
     var abort = new AbortController();
-    var to = setTimeout(function () { abort.abort(); }, 120000);
+    var to = setTimeout(function () { abort.abort(); }, 180000);
     return fetch(cfg.process_url, {
       method: 'POST', body: fd, credentials: 'same-origin', signal: abort.signal,
       headers: { 'X-CSRF-TOKEN': cfg.csrf, 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
@@ -1197,10 +2000,13 @@
 
   function upload() {
     if (!allFilled() || mode !== 'ready') return;
+    closeReviewModal();
     mode = 'uploading';
     render();
     loader.hidden = false;
-    loaderText.textContent = 'Menyusun foto ke dalam template…';
+    loaderText.textContent = hasAnyVideo()
+      ? 'Menyusun strip foto dan menyimpan klip video…'
+      : 'Menyusun foto ke dalam template…';
     post(false).then(function (r) {
       if (r.res.ok && r.data && r.data.redirect) {
         loaderText.textContent = 'Selesai! Membuka hasil…';
@@ -1227,12 +2033,33 @@
   btnMain.addEventListener('click', onMain);
   if (btnVfNext) btnVfNext.addEventListener('click', onMain);
   if (btnVfFinish) btnVfFinish.addEventListener('click', onMain);
+  if (btnPreviewAll) btnPreviewAll.addEventListener('click', function () { openReviewModal('grid'); });
+  if (btnSidePreview) btnSidePreview.addEventListener('click', function () { openReviewModal('grid'); });
+  if (btnVfPreviewAll) btnVfPreviewAll.addEventListener('click', function () { openReviewModal('grid'); });
+
+  if (btnVfMediaToggle) {
+    btnVfMediaToggle.addEventListener('click', function (e) {
+      e.stopPropagation();
+      vfPromptPreferVideo = !vfPromptPreferVideo;
+      var activeShot = (lastCapturedIdx !== null && shots[lastCapturedIdx]) ? shots[lastCapturedIdx] : null;
+      syncVfPromptMedia(activeShot);
+    });
+  }
+  if (vfPromptVideo) {
+    vfPromptVideo.addEventListener('click', function () {
+      if (lastCapturedIdx !== null && shots[lastCapturedIdx]) openReviewModal('focus', lastCapturedIdx);
+    });
+  }
+  if (vfPromptThumb) {
+    vfPromptThumb.addEventListener('click', function () {
+      if (lastCapturedIdx !== null && shots[lastCapturedIdx]) openReviewModal('focus', lastCapturedIdx);
+    });
+  }
 
   function triggerRetakeLast() {
     if (mode !== 'ready' || lastCapturedIdx === null || !shots[lastCapturedIdx]) return;
     retake(lastCapturedIdx);
   }
-
   if (btnVfRetake) btnVfRetake.addEventListener('click', triggerRetakeLast);
   if (btnRetake) btnRetake.addEventListener('click', triggerRetakeLast);
 
@@ -1250,14 +2077,155 @@
       }
       armedVfReset = false;
       clearTimeout(armVfTimer);
-      shots.forEach(function (s, i) { if (s) { URL.revokeObjectURL(s.url); strip.clearPhoto(i); } });
-      shots = new Array(TOTAL).fill(null);
-      lastCapturedIdx = null;
+      clearAllShots();
       setTarget(null);
       if (vfPrompt) vfPrompt.hidden = true;
       render();
       PB.toast('Sesi diulang dari awal. Silakan berpose kembali.', 'info');
     });
+  }
+
+  // Review Modal events
+  if (reviewModal) {
+    reviewModal.addEventListener('close', function () {
+      pauseAllReviewVideos();
+      disarmReviewReset();
+    });
+    reviewModal.addEventListener('click', function (e) {
+      if (e.target === reviewModal) closeReviewModal();
+    });
+    if (reviewModalClose) reviewModalClose.addEventListener('click', closeReviewModal);
+    if (reviewBtnClose) reviewBtnClose.addEventListener('click', closeReviewModal);
+    if (reviewBtnContinue) {
+      reviewBtnContinue.addEventListener('click', function () {
+        closeReviewModal();
+        onMain();
+      });
+    }
+    if (reviewBtnSave) {
+      reviewBtnSave.addEventListener('click', function () { upload(); });
+    }
+    if (reviewBtnResetAll) {
+      reviewBtnResetAll.addEventListener('click', function () {
+        if (!armedReviewReset) {
+          armedReviewReset = true;
+          reviewBtnResetAll.textContent = 'Yakin Ulangi Semua?';
+          clearTimeout(armReviewTimer);
+          armReviewTimer = setTimeout(disarmReviewReset, 3200);
+          return;
+        }
+        disarmReviewReset();
+        closeReviewModal();
+        clearAllShots();
+        setTarget(null);
+        if (vfPrompt) vfPrompt.hidden = true;
+        render();
+        PB.toast('Semua foto & klip dihapus. Mulai lagi dari awal.', 'info');
+      });
+    }
+
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-review-tab]'), function (btn) {
+      btn.addEventListener('click', function () {
+        reviewTab = btn.dataset.reviewTab;
+        renderReviewModal();
+      });
+    });
+
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-grid-media]'), function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        reviewGridMedia = btn.dataset.gridMedia;
+        reviewGridPaused = false;
+        renderReviewGrid(hasAnyVideo());
+      });
+    });
+
+    if (btnGridPlayPause) {
+      btnGridPlayPause.addEventListener('click', function () {
+        reviewGridPaused = !reviewGridPaused;
+        Array.prototype.forEach.call(reviewGridEl.querySelectorAll('video'), function (v) {
+          if (v.hidden) return;
+          if (reviewGridPaused) { try { v.pause(); } catch (_) {} }
+          else v.play().catch(function () {});
+        });
+        btnGridPlayPause.setAttribute('aria-pressed', String(reviewGridPaused));
+        btnGridPlayPause.textContent = reviewGridPaused ? 'Putar Video' : 'Jeda Video';
+      });
+    }
+
+    if (btnFocusVideo) {
+      btnFocusVideo.addEventListener('click', function () {
+        if (btnFocusVideo.disabled) return;
+        reviewFocusMedia = 'video';
+        renderReviewFocus();
+      });
+    }
+    if (btnFocusPhoto) {
+      btnFocusPhoto.addEventListener('click', function () {
+        reviewFocusMedia = 'photo';
+        renderReviewFocus();
+      });
+    }
+    if (btnFocusPrev) {
+      btnFocusPrev.addEventListener('click', function () {
+        var taken = takenIndices();
+        var pos = taken.indexOf(reviewFocusIdx);
+        if (pos > 0) {
+          reviewFocusIdx = taken[pos - 1];
+          reviewFocusMedia = (shots[reviewFocusIdx] && shots[reviewFocusIdx].videoUrl) ? 'video' : 'photo';
+          renderReviewFocus();
+        }
+      });
+    }
+    if (btnFocusNext) {
+      btnFocusNext.addEventListener('click', function () {
+        var taken = takenIndices();
+        var pos = taken.indexOf(reviewFocusIdx);
+        if (pos >= 0 && pos < taken.length - 1) {
+          reviewFocusIdx = taken[pos + 1];
+          reviewFocusMedia = (shots[reviewFocusIdx] && shots[reviewFocusIdx].videoUrl) ? 'video' : 'photo';
+          renderReviewFocus();
+        }
+      });
+    }
+    if (btnFocusRetake) {
+      btnFocusRetake.addEventListener('click', function () {
+        var idx = reviewFocusIdx;
+        retake(idx, { returnToFocus: idx, reopenAfterRetake: !allFilled() });
+      });
+    }
+
+    if (btnReelToggle) {
+      btnReelToggle.addEventListener('click', function () {
+        reviewReelPlaying = !reviewReelPlaying;
+        renderReviewReel(false);
+      });
+    }
+    if (btnReelRestart) {
+      btnReelRestart.addEventListener('click', function () {
+        reviewReelIdx = 0;
+        renderReviewReel(true);
+      });
+    }
+
+    Array.prototype.forEach.call(reviewModal.querySelectorAll('[data-strip-mode]'), function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.disabled) return;
+        reviewStripMode = btn.dataset.stripMode;
+        reviewStripPaused = false;
+        renderReviewStrip(hasAnyVideo());
+      });
+    });
+    if (btnStripPlayPause) {
+      btnStripPlayPause.addEventListener('click', function () {
+        reviewStripPaused = !reviewStripPaused;
+        if (reviewStripInst) {
+          if (reviewStripPaused) reviewStripInst.pauseVideos();
+          else reviewStripInst.playVideos();
+        }
+        btnStripPlayPause.textContent = reviewStripPaused ? 'Putar Strip' : 'Jeda Strip';
+      });
+    }
   }
 
   btnReset.addEventListener('click', onReset);
@@ -1289,6 +2257,19 @@
   $('msg-upload').addEventListener('change', function (e) { onManualFiles(e.target.files); e.target.value = ''; });
 
   document.addEventListener('keydown', function (e) {
+    if (reviewModal && reviewModal.open) {
+      if (reviewTab === 'focus') {
+        if (e.key === 'ArrowLeft' && btnFocusPrev && !btnFocusPrev.disabled) {
+          e.preventDefault();
+          btnFocusPrev.click();
+        } else if (e.key === 'ArrowRight' && btnFocusNext && !btnFocusNext.disabled) {
+          e.preventDefault();
+          btnFocusNext.click();
+        }
+      }
+      return;
+    }
+
     if (e.key === 'Escape' && ctl) { ctl.abort(); return; }
     var tag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.repeat) return;
@@ -1306,12 +2287,12 @@
   document.addEventListener('visibilitychange', function () { if (document.hidden && ctl) ctl.abort(); });
   window.addEventListener('pagehide', function () {
     stopStream();
-    shots.forEach(function (s) { if (s) URL.revokeObjectURL(s.url); });
+    closeReviewModal();
+    shots.forEach(revokeShotMedia);
   });
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
     navigator.mediaDevices.addEventListener('devicechange', function () { if (stream) refreshDevices(); });
   }
-  // Jaga token CSRF tetap segar bila halaman dibiarkan terbuka lama (kiosk).
   setInterval(refreshToken, 10 * 60 * 1000);
 
   /* ---------- Mulai ---------- */

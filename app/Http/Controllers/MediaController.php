@@ -19,9 +19,31 @@ class MediaController extends Controller
         $disk = Storage::disk('public');
         abort_unless($disk->exists($path), 404);
 
-        return $disk->response($path, null, [
+        $headers = [
             'Cache-Control'          => 'public, max-age=86400',
             'X-Content-Type-Options' => 'nosniff',
-        ]);
+        ];
+
+        $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+        $mimeMap = [
+            'jpg'  => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png'  => 'image/png',
+            'webp' => 'image/webp',
+            'mp4'  => 'video/mp4',
+            'webm' => 'video/webm',
+            'mov'  => 'video/quicktime',
+        ];
+        if (isset($mimeMap[$ext])) {
+            $headers['Content-Type'] = $mimeMap[$ext];
+        }
+
+        // Gunakan BinaryFileResponse agar HTTP Range (206) bekerja lancar untuk pemutaran <video>
+        $localPath = $disk->path($path);
+        if (is_file($localPath)) {
+            return response()->file($localPath, $headers);
+        }
+
+        return $disk->response($path, null, $headers);
     }
 }

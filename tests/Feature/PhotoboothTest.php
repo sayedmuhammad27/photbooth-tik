@@ -56,7 +56,12 @@ class PhotoboothTest extends TestCase
     {
         $t = $this->makeTemplate();
 
-        $this->get(route('photobooth.session', $t))->assertOk()->assertSee('booth-config', false);
+        $this->get(route('photobooth.session', $t))
+            ->assertOk()
+            ->assertSee('booth-config', false)
+            ->assertSee('review-modal', false)
+            ->assertSee('btn-preview-all', false)
+            ->assertSee('vf-rec', false);
     }
 
     public function test_process_composes_and_stores_result(): void
@@ -75,7 +80,66 @@ class PhotoboothTest extends TestCase
         $session = PhotoSession::firstOrFail();
         Storage::disk('public')->assertExists($session->final_image_path);
         $this->assertCount(2, $session->raw_photos);
-        $this->get($response->json('redirect'))->assertOk();
+        $this->get($response->json('redirect'))
+            ->assertOk()
+            ->assertSee('result-gallery-modal', false)
+            ->assertSee('PREVIEW SEMUA FOTO');
+    }
+
+    public function test_process_stores_per_slot_video_clips_and_serves_preview_and_download(): void
+    {
+        Storage::fake('public');
+        $t = $this->makeTemplate();
+
+        $webmHeader = "\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01\x42\xF7\x81\x01\x42\xF2\x81";
+        $mp4Header = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
+
+        $response = $this->postJson(route('photobooth.process', $t), [
+            'photos' => [
+                UploadedFile::fake()->image('a.jpg', 1280, 720),
+                UploadedFile::fake()->image('b.jpg', 1280, 720),
+            ],
+            'videos' => [
+                0 => UploadedFile::fake()->createWithContent('clip1.webm', $webmHeader . str_repeat("\x00", 64)),
+                1 => UploadedFile::fake()->createWithContent('clip2.mp4', $mp4Header . str_repeat("\x00", 64)),
+            ],
+        ]);
+
+        $response->assertOk()->assertJsonStructure(['redirect']);
+        $session = PhotoSession::firstOrFail();
+        $this->assertCount(2, $session->raw_videos);
+        Storage::disk('public')->assertExists($session->raw_videos[0]);
+        Storage::disk('public')->assertExists($session->raw_videos[1]);
+        $this->assertTrue($session->hasVideos());
+
+        // Cek halaman hasil menampilkan preview video + semua foto
+        $this->get($response->json('redirect'))
+            ->assertOk()
+            ->assertSee('PUTAR SEMUA VIDEO')
+            ->assertSee($session->raw_video_urls[0], false)
+            ->assertSee($session->raw_video_urls[1], false);
+
+        // Cek media route menyajikan video dengan MIME yang benar
+        $mediaRes = $this->get($session->raw_video_urls[0]);
+        $mediaRes->assertOk();
+        $this->assertStringContainsString('video/webm', (string) $mediaRes->headers->get('Content-Type'));
+
+        // Cek unduh video satuan
+        $dlRes = $this->get(route('photobooth.download', [$session->session_token, 'video-2']));
+        $dlRes->assertOk();
+    }
+
+    public function test_process_rejects_spoofed_non_video_file(): void
+    {
+        Storage::fake('public');
+        $t = $this->makeTemplate(['slot_count' => 1, 'layout_config' => null]);
+
+        $this->postJson(route('photobooth.process', $t), [
+            'photos' => [UploadedFile::fake()->image('a.jpg', 800, 600)],
+            'videos' => [UploadedFile::fake()->createWithContent('bad.webm', '<html><script>alert(1)</script></html>')],
+        ])->assertStatus(422)->assertJsonValidationErrors('videos.0');
+
+        $this->assertDatabaseCount('photo_sessions', 0);
     }
 
     public function test_process_rejects_wrong_photo_count(): void
