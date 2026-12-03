@@ -61,7 +61,14 @@ class PhotoboothTest extends TestCase
             ->assertSee('booth-config', false)
             ->assertSee('review-modal', false)
             ->assertSee('btn-preview-all', false)
-            ->assertSee('vf-rec', false);
+            ->assertSee('vf-rec', false)
+            ->assertSee('vf-msg', false);
+
+        $pagesCss = file_get_contents(public_path('assets/css/pixel-pages.css'));
+        $this->assertStringContainsString('.vf__msg {', $pagesCss);
+        $this->assertStringContainsString('z-index: 10;', $pagesCss);
+        $this->assertStringContainsString('@keyframes flash', $pagesCss);
+        $this->assertStringContainsString('@keyframes tick', $pagesCss);
     }
 
     public function test_process_composes_and_stores_result(): void

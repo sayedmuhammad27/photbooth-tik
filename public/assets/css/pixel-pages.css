@@ -1131,6 +1131,10 @@
    BOOTH KAMERA
    ===================================================================== */
 .booth-page { min-height: 100vh; min-height: 100dvh; }
+.booth-page .topbar { padding-right: 170px; }
+@media (max-width: 600px) {
+  .booth-page .topbar { padding-right: 76px; }
+}
 .booth {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
@@ -1156,6 +1160,7 @@
 .vf video, .vf__live {
   position: absolute;
   inset: 0;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -1163,20 +1168,19 @@
 }
 .vf.is-mirrored video, .vf.is-mirrored .vf__live { transform: scaleX(-1); }
 .vf__live { display: none; }
-.vf.is-digicam .vf__live { display: block; }
+.vf.is-digicam .vf__live[src]:not([src='']) { display: block; }
 .vf.is-digicam video { display: none; }
 .vf__wait {
   position: absolute;
   inset: 0;
-  z-index: 5;
+  z-index: 7;
   display: grid;
   place-content: center;
   justify-items: center;
   gap: var(--sp-2);
   padding: var(--sp-5);
   text-align: center;
-  background: rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 4, 6, 0.88);
 }
 .vf__wait strong {
   font-family: var(--font-display);
@@ -1186,6 +1190,7 @@
 .vf__wait span { color: var(--white-muted); font-size: var(--fs-sm); }
 .vf__guide {
   position: absolute;
+  z-index: 2;
   pointer-events: none;
   box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.7);
   outline: 2px dashed rgba(255, 255, 255, 0.85);
@@ -1195,6 +1200,7 @@
 }
 .vf__grid {
   position: absolute;
+  z-index: 2;
   pointer-events: none;
   display: none;
   background:
@@ -1202,9 +1208,9 @@
     linear-gradient(180deg, transparent calc(33.33% - 1px), rgba(255,255,255,.25) calc(33.33% - 1px) 33.33%, transparent 33.33% calc(66.66% - 1px), rgba(255,255,255,.25) calc(66.66% - 1px) 66.66%, transparent 66.66%);
 }
 .vf.show-grid .vf__grid { display: block; }
-.vf__flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+.vf__flash { position: absolute; z-index: 6; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
 .vf__flash.is-on { animation: flash 260ms ease-out; }
-.vf__count { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.vf__count { position: absolute; z-index: 4; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .vf__count span {
   font-family: var(--font-display);
   font-size: clamp(6rem, 24vw, 14rem);
@@ -1215,11 +1221,47 @@
 }
 .vf__count span.tick { animation: tick 1s var(--ease-out) both; }
 
+.vf__msg {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  text-align: center;
+  background: rgba(15, 4, 6, 0.95);
+}
+.vf__msg h2 {
+  font-size: clamp(1rem, 2.2vw, 1.35rem);
+  color: var(--color-cream);
+  margin: 0;
+}
+.vf__msg--error h2 {
+  color: #fca5a5;
+}
+.vf__msg p {
+  max-width: 48ch;
+  color: var(--color-sand);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  margin: 0;
+}
+.vf__msg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  justify-content: center;
+  align-items: center;
+  margin-top: var(--sp-2);
+}
+
 .vf__rec {
   position: absolute;
   top: 14px;
   left: 14px;
-  z-index: 6;
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1243,7 +1285,7 @@
 
 .vf__prompt {
   position: absolute;
-  z-index: 6;
+  z-index: 8;
   bottom: var(--sp-4);
   left: 50%;
   transform: translateX(-50%);
@@ -1322,7 +1364,7 @@
   margin-top: var(--sp-5);
 }
 .hint { margin-top: var(--sp-4); text-align: center; color: var(--white-dark); font-size: var(--fs-sm); }
-.booth__side { display: grid; gap: var(--sp-5); position: sticky; top: var(--sp-4); }
+.booth__side { display: grid; gap: var(--sp-5); position: sticky; top: 72px; }
 .side-box {
   padding: var(--sp-5);
   background: var(--bg-surface);
@@ -1401,7 +1443,24 @@
 .thumb:focus-visible .thumb__retake {
   opacity: 1;
 }
+.thumb.is-empty {
+  cursor: default;
+  display: grid;
+  place-items: center;
+  color: var(--color-sand);
+  font-family: var(--font-display);
+  font-size: var(--fs-d-sm);
+}
+.thumb.is-empty:hover {
+  transform: none;
+  border-color: var(--border-subtle);
+}
 .thumb.is-target { border-color: var(--burgundy-bright); box-shadow: 0 0 0 2px var(--burgundy-bright); }
+
+@keyframes flash { 0% { opacity: 0; } 20% { opacity: .95; } 100% { opacity: 0; } }
+@keyframes tick { 0% { opacity: 0; transform: scale(1.65); } 25% { opacity: 1; transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; transform: scale(.9); } }
+@keyframes print-in { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 0 0); } }
+.result__strip.is-printing > img { animation: print-in 1.5s steps(24, end) both; }
 
 /* =====================================================================
    MODAL PREVIEW VIDEO & SEMUA FOTO (REVIEW MODAL)

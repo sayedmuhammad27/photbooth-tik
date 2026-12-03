@@ -67,7 +67,9 @@
                 <select class="select" id="source-select">
                     <option value="hub">Kamera Admin (Bilik)</option>
                     <option value="webcam">Webcam Perangkat Ini</option>
-                    <option value="digicam">Canon (digiCamControl)</option>
+                    @if(!empty($boothConfig['digicam']))
+                        <option value="digicam">Canon (digiCamControl)</option>
+                    @endif
                 </select>
             </div>
             <div class="controls__group" role="group" aria-label="Hitung mundur">

@@ -336,11 +336,17 @@ p { margin: 0; }
   transform: translateY(0);
 }
 .btn:disabled, .btn[aria-disabled='true'] {
-  opacity: .35;
+  opacity: .52;
   cursor: not-allowed;
   transform: none;
   pointer-events: none;
   box-shadow: none;
+}
+.btn--primary:disabled, .btn--primary[aria-disabled='true'] {
+  opacity: 1;
+  background: #3a0b10;
+  color: rgba(245, 239, 225, 0.68);
+  border-color: rgba(229, 211, 175, 0.32);
 }
 
 /* Tombol Primer: Burgundy Wine (#790D16) dengan teks Cream (#F5EFE1) & border Sand (#E5D3AF) */

@@ -90,6 +90,8 @@
   var live = { ok: false, on: false, paused: false, busy: false, fails: 0, timer: null, w: 0, h: 0 };
   var savedSrc = null;
   try { savedSrc = localStorage.getItem('pb_source'); } catch (e) {}
+  if (savedSrc === 'digicam' && !dcc) savedSrc = null;
+  if (savedSrc === 'hub' && !hub) savedSrc = null;
   if (savedSrc === 'webcam' || savedSrc === 'digicam' || savedSrc === 'hub') {
     source = savedSrc;
   } else if (dcc) {
@@ -160,14 +162,25 @@
   }
 
   /* ---------- Pesan di atas viewfinder ---------- */
+  function fallbackSource() {
+    if (source === 'hub' || source === 'digicam') return 'webcam';
+    if (source === 'webcam') {
+      if (dcc) return 'digicam';
+      if (hub) return 'hub';
+    }
+    return null;
+  }
   function showMsg(title, text, kind, retryLabel) {
     msg.hidden = false;
     msg.classList.toggle('vf__msg--error', kind === 'error');
     msgTitle.textContent = title;
     msgText.textContent = text;
     msgRetry.textContent = retryLabel || 'Coba lagi';
-    msgSwitch.hidden = !dcc;
-    msgSwitch.textContent = source === 'digicam' ? 'Pakai webcam' : 'Pakai Canon (digiCamControl)';
+    var altSrc = fallbackSource();
+    msgSwitch.hidden = !altSrc;
+    if (altSrc === 'webcam') msgSwitch.textContent = 'Pakai webcam';
+    else if (altSrc === 'digicam') msgSwitch.textContent = 'Pakai Canon (digiCamControl)';
+    else if (altSrc === 'hub') msgSwitch.textContent = 'Pakai Kamera Admin';
   }
   function hideMsg() { msg.hidden = true; }
 
@@ -209,6 +222,13 @@
 
     video.pause();
     video.srcObject = null;
+    if (liveImg) {
+      if (liveImg.dataset.url) {
+        URL.revokeObjectURL(liveImg.dataset.url);
+        delete liveImg.dataset.url;
+      }
+      liveImg.removeAttribute('src');
+    }
   }
 
   function gum(videoConstraints) {
@@ -418,6 +438,8 @@
   }
 
   function setSource(next) {
+    if (next === 'digicam' && !dcc) next = 'webcam';
+    if (next === 'hub' && !hub) next = 'webcam';
     if (next === source || mode === 'running' || mode === 'uploading') {
       if (srcSelect) srcSelect.value = source;
       return;
@@ -2230,7 +2252,10 @@
 
   btnReset.addEventListener('click', onReset);
   msgRetry.addEventListener('click', function () { startCamera(); });
-  msgSwitch.addEventListener('click', function () { setSource(source === 'digicam' ? 'webcam' : 'digicam'); });
+  msgSwitch.addEventListener('click', function () {
+    var altSrc = fallbackSource();
+    if (altSrc) setSource(altSrc);
+  });
   srcSelect.addEventListener('change', function () { setSource(srcSelect.value); });
   btnMirror.addEventListener('click', function () {
     mirrored = !mirrored;
